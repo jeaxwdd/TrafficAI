@@ -17,8 +17,11 @@ const UA = navigator.userAgent;
  */
 const SAFARI = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
   (/Safari\//.test(UA) && !/Chrome|Chromium|Android|Edg\//.test(UA));
+const IOS = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 /** Test: a video file instead of the camera (?src=sample.mp4), the counterpart of Android selftestvid. */
 const TEST_SRC = params.get('src');
+/** Test: how the phone is held (?orient=90 or -90, like window.orientation), with a sideways test video. */
+const TEST_ORIENT = params.get('orient');
 const MAX_REC_MS = 10 * 60 * 1000; // web recordings live in memory until they stop
 const DET_LONG = 448; // long side of the detection input (dynamic model, multiple of 32)
 const VEHICLE = new Set([2, 5, 7]);
@@ -134,7 +137,9 @@ function letterbox(src, sx, sy, sw, sh, L, rect, ctx) {
   const padX = (w - nw) / 2, padY = (h - nh) / 2;
   ctx.fillStyle = 'rgb(114,114,114)';
   ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(src, sx, sy, sw, sh, padX, padY, nw, nh);
+  // The whole frame straight from the video: a big canvas-to-canvas downscale is slow in WebKit.
+  if (src === video) drawUpright(ctx, padX, padY, nw, nh);
+  else ctx.drawImage(src, sx, sy, sw, sh, padX, padY, nw, nh);
   return { buf: ctx.getImageData(0, 0, w, h).data.buffer, w, h, scale, padX, padY };
 }
 
@@ -144,7 +149,6 @@ const frameCanvas = newCanvas(), fctx = ctx2d(frameCanvas, true);
 const detCtx = ctx2d(newCanvas(), true);
 const plateCtx = ctx2d(newCanvas(), true);
 const enrichCanvas = newCanvas(), ectx = ctx2d(enrichCanvas, true);
-const egoCtx = ctx2d(newCanvas(), true);
 const ocrCanvas = newCanvas(), octx = ctx2d(ocrCanvas, true);
 
 // ---------- Camera ----------
@@ -248,15 +252,60 @@ function onVideoFrame(ts) {
   video.requestVideoFrameCallback(onVideoFrame);
 }
 
+// ---------- Frame orientation ----------
+/**
+ * iOS sometimes keeps delivering portrait camera frames after the screen turns landscape: then the
+ * picture, the analysis frame and the recording are all sideways and nothing is detected. In that
+ * case the frame is turned upright by -90 / +90 degrees from how the phone is held; otherwise 0.
+ */
+let frameRot = 0;
+function updateFrameRotation() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  let rot = 0;
+  if (vw && vh && (IOS || TEST_ORIENT != null) && vh > vw && stage.clientWidth > stage.clientHeight) {
+    const o = TEST_ORIENT != null ? +TEST_ORIENT
+      : typeof window.orientation === 'number' ? window.orientation : (screen.orientation?.angle === 270 ? -90 : 90);
+    // Phone turned counter-clockwise (90): the scene appears turned clockwise in the frame, so turn it back.
+    rot = o === -90 ? 90 : -90;
+  }
+  if (rot === frameRot) return;
+  frameRot = rot;
+  console.log(`frame rotation ${rot}`);
+  applyVideoRotation();
+}
+
+/** On-screen picture: the <video> element is turned the same way (it shows the sideways frames too). */
+function applyVideoRotation() {
+  if (!frameRot) { video.style.cssText = ''; return; }
+  const W = stage.clientWidth, H = stage.clientHeight;
+  video.style.cssText = `right:auto;bottom:auto;width:${H}px;height:${W}px;left:${(W - H) / 2}px;top:${(H - W) / 2}px;transform:rotate(${frameRot}deg)`;
+}
+
+/** Upright size of the camera frame. */
+const uprightSize = () => (frameRot ? [video.videoHeight, video.videoWidth] : [video.videoWidth, video.videoHeight]);
+
+/** Draws the camera frame upright into the rectangle (x, y, w, h), w x h in upright orientation. */
+function drawUpright(ctx, x, y, w, h) {
+  if (!frameRot) { ctx.drawImage(video, x, y, w, h); return; }
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate((frameRot * Math.PI) / 180);
+  ctx.drawImage(video, -h / 2, -w / 2, h, w);
+  ctx.restore();
+}
+
 // ---------- Detection loop ----------
 /** Analysis frame with a 720 short side from the preview (like Android grabPreview). */
 function grab() {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  if (!vw || !vh || video.readyState < 2) return false;
+  if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return false;
+  updateFrameRotation();
+  const [vw, vh] = uprightSize();
   const s = Math.min(1, 720 / Math.min(vw, vh));
   const w = Math.round(vw * s), h = Math.round(vh * s);
   if (frameCanvas.width !== w || frameCanvas.height !== h) { frameCanvas.width = w; frameCanvas.height = h; }
-  fctx.drawImage(video, 0, 0, w, h);
+  // Rotated: old boxes are in the old frame's coordinates and would sit in the wrong place.
+  if (frameW && (w !== frameW || h !== frameH)) { tracker.clear(); objTracker.clear(); egoPrev = null; }
+  drawUpright(fctx, 0, 0, w, h);
   frameW = w; frameH = h;
   return true;
 }
@@ -282,7 +331,8 @@ const boxW = (d) => d.box.r - d.box.l, boxH = (d) => d.box.b - d.box.t;
 
 async function runDetection(t0) {
   const W = frameW, H = frameH;
-  const lb = letterbox(frameCanvas, 0, 0, W, H, DET_LONG, true, detCtx);
+  const lb = letterbox(video, 0, 0, W, H, DET_LONG, true, detCtx); // same task as grab(): same video frame
+  const egoCells = egoCellsOf(lb); // before detect: the worker takes over lb.buf
   const tDet = now();
   const all = await vehicleDet.detect('det', lb, { conf: 0.2, iou: 0.45, classFilter: DET_CLASSES, maxDet: 40 });
   const detMs = now() - tDet;
@@ -328,7 +378,7 @@ async function runDetection(t0) {
   // STOP sign: high confidence, near-square box; color check below.
   for (const s of all) if (s.classId === 11 && s.score >= 0.5 && boxW(s) >= boxH(s) * 0.75 && boxW(s) <= boxH(s) * 1.33) objs.push(s);
 
-  updateEgoMotion(dets, objs);
+  updateEgoMotion(egoCells, dets, objs);
   const tracks = tracker.update(dets, t0);
   const others = objTracker.update(objs, t0);
   let pedWarn = false, animalWarn = false;
@@ -410,23 +460,25 @@ function clampRect(b, w, h) {
 
 // ---------- Our own vehicle's motion: frame-to-frame change of the background outside objects ----------
 let egoPrev = null, egoEma = 0, egoMoving = false;
-function updateEgoMotion(dets, objs) {
-  // Every 4th pixel (same sampling density as Android), cell average.
-  const ew = Math.max(EGO_G, Math.round(frameW / 4)), eh = Math.max(EGO_G, Math.round(frameH / 4));
-  const c = egoCtx.canvas;
-  if (c.width !== ew || c.height !== eh) { c.width = ew; c.height = eh; }
-  egoCtx.drawImage(frameCanvas, 0, 0, ew, eh);
-  const px = egoCtx.getImageData(0, 0, ew, eh).data;
-  const cur = new Float32Array(EGO_G * EGO_G), cnt = new Uint16Array(EGO_G * EGO_G);
+/** Cell-average luminance from the detector's letterbox pixels (no extra canvas readback: slow on iOS). */
+function egoCellsOf(lb) {
+  const px = new Uint8ClampedArray(lb.buf);
+  const ox = Math.round(lb.padX), oy = Math.round(lb.padY);
+  const ew = Math.max(EGO_G, lb.w - 2 * ox), eh = Math.max(EGO_G, lb.h - 2 * oy);
+  const cur = new Float32Array(EGO_G * EGO_G), cnt = new Uint32Array(EGO_G * EGO_G);
   for (let y = 0; y < eh; y++) {
     const base = Math.trunc((y * EGO_G) / eh) * EGO_G;
-    for (let x = 0, i = y * ew * 4; x < ew; x++, i += 4) {
+    for (let x = 0, i = ((y + oy) * lb.w + ox) * 4; x < ew; x++, i += 4) {
       const k = base + Math.trunc((x * EGO_G) / ew);
       cur[k] += px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11;
       cnt[k]++;
     }
   }
   for (let i = 0; i < cur.length; i++) if (cnt[i]) cur[i] /= cnt[i];
+  return cur;
+}
+
+function updateEgoMotion(cur, dets, objs) {
   const prev = egoPrev;
   egoPrev = cur;
   if (!prev) return;
@@ -621,7 +673,7 @@ function renderFrame(ts) {
 }
 
 function drawOverlay() {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(2, window.devicePixelRatio || 1); // 3x HUD canvas costs fill rate on iPhone, 2x looks the same
   const cw = Math.round(stage.clientWidth * dpr), ch = Math.round(stage.clientHeight * dpr);
   if (hudCanvas.width !== cw || hudCanvas.height !== ch) { hudCanvas.width = cw; hudCanvas.height = ch; }
   hctx.clearRect(0, 0, cw, ch);
@@ -645,12 +697,12 @@ let recorder = null, recChunks = [], micStream = null, recStream = null, lastBlo
 
 function drawRecordFrame() {
   const W = recCanvas.width, H = recCanvas.height;
-  const vw = video.videoWidth, vh = video.videoHeight;
+  const [vw, vh] = uprightSize();
   if (!vw || !vh) return;
   // Cover-fit like the screen (object-fit: cover): the video follows the screen orientation
   // even when the camera frames keep the other orientation (iPhone turned during/before recording).
   const k = Math.max(W / vw, H / vh);
-  rctx.drawImage(video, (W - vw * k) / 2, (H - vh * k) / 2, vw * k, vh * k);
+  drawUpright(rctx, (W - vw * k) / 2, (H - vh * k) / 2, vw * k, vh * k);
   if (!frameW) return;
   // The HUD should look like the on-screen proportions: density from the short side.
   const d = Math.min(W, H) / Math.max(1, Math.min(stage.clientWidth, stage.clientHeight));
@@ -875,6 +927,8 @@ document.addEventListener('visibilitychange', () => {
 // iPhone turned: if the camera frames keep the old orientation, reopen the camera once for the new one.
 let orientTimer = 0, orientFixed = null;
 addEventListener('resize', () => {
+  updateFrameRotation();
+  applyVideoRotation();
   clearTimeout(orientTimer);
   orientTimer = setTimeout(() => {
     if (TEST_SRC || recording || !camReady || !video.videoWidth) return;

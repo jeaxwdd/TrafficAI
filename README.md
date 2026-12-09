@@ -25,7 +25,9 @@
 &nbsp;&nbsp;
 <a href="https://jeaxwdd.github.io/TrafficAI/"><img src="https://img.shields.io/badge/iPhone-Open_in_Safari-000000?style=for-the-badge&logo=apple&logoColor=white" alt="iPhone: Open in Safari" height="44"></a>
 
-<br>
+<br> 
+
+It runs more smoothly on Android because it operates via a website on iPhone
 
 **📱 Now on iPhone, no App Store needed.**<br>
 Open the [web app][web] in **Safari** → allow the camera → **Share → Add to Home Screen**.<br>

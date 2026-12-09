@@ -933,7 +933,8 @@ async function boot() {
   addEventListener('unhandledrejection', (e) => toast(`ERR ${e.reason?.message || e.reason}`));
   if (!TEST_SRC && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
     // Safari opens the camera only on an https:// page (no camera when opened via http://IP).
-    setStatus(t('status_https'));
+    // In-app browsers (WhatsApp, Instagram...) may have no camera API even over https.
+    setStatus(t(window.isSecureContext ? 'status_nocam' : 'status_https'));
     return;
   }
   setRecordingUi(false);

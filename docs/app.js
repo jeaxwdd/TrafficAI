@@ -1,0 +1,990 @@
+// Port of MainActivity.kt (iPhone Safari / PWA). Everything runs on the device; no image goes to a server.
+import { VehicleTracker, R } from './tracker.js';
+import { HudRenderer, capacity } from './hud.js';
+import { parsePlate, bestPlate } from './plate.js';
+import { t, toggleLang } from './i18n.js';
+
+const $ = (id) => document.getElementById(id);
+const now = () => performance.now();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+const params = new URLSearchParams(location.search);
+const UA = navigator.userAgent;
+/**
+ * iPhone/iPad (every iOS browser is WebKit) and desktop Safari: multithreaded WASM
+ * (SharedArrayBuffer) can crash the tab on iOS; single thread, no isolation.
+ */
+const SAFARI = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+  (/Safari\//.test(UA) && !/Chrome|Chromium|Android|Edg\//.test(UA));
+/** Test: a video file instead of the camera (?src=sample.mp4), the counterpart of Android selftestvid. */
+const TEST_SRC = params.get('src');
+const DET_LONG = 448; // long side of the detection input (dynamic model, multiple of 32)
+const VEHICLE = new Set([2, 5, 7]);
+const DET_CLASSES = [0, 1, 2, 3, 5, 7, 9, 11, 15, 16, 17, 18, 19];
+const ENRICH_BUDGET_MS = 1200;
+const EGO_G = 32, EGO_ON = 3.0, EGO_OFF = 2.2;
+/** iPhone main camera (~26 mm equivalent): focal length / sensor width. */
+const FOCAL_RATIO = 0.75;
+
+// ---------- UI ----------
+const stage = $('stage'), video = $('cam'), hudCanvas = $('hud'), hctx = hudCanvas.getContext('2d');
+const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality') };
+const statusEl = $('status');
+
+const hud = new HudRenderer();
+// Keep up with fast vehicles: trust the measurement more, the box approaches the prediction faster.
+const tracker = new VehicleTracker({ posGain: 0.9, sizeGain: 0.45, displayTau: 40 });
+// Pedestrians/motorcycles/lights: separate tracking per class.
+const objTracker = new VehicleTracker({ strictClass: true, posGain: 0.95, sizeGain: 0.8, displayTau: 30, maxDrawn: 24 });
+
+let stats = { vehicles: 0, moving: 0, plates: 0, fps: 0, capacity: 1, hostConf: 0, zoom: 1, pedWarning: false, fcwWarning: false, animalWarning: false };
+let frameW = 0, frameH = 0;
+let recording = false, recStarting = false, recordStart = 0, saveAfterStop = false;
+let controlsHidden = false, langSwitchAt = 0;
+let fpsEma = 0, detFpsEma = 0, lastDetAt = 0, frameCount = 0;
+let camReady = false;
+
+/** iOS share icon (square with an up arrow), shown in the Add to Home Screen steps. */
+const SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5v10h14V11h-1"/></svg>';
+
+function applyTexts() {
+  btn.rec.textContent = t('btn_rec'); btn.rec.ariaLabel = t('a11y_record_start');
+  btn.stop.textContent = t('btn_stop'); btn.stop.ariaLabel = t('a11y_record_stop');
+  btn.save.textContent = t('btn_save'); btn.save.ariaLabel = t('a11y_save_video');
+  btn.lang.textContent = t('btn_lang'); btn.lang.ariaLabel = t('a11y_language');
+  btn.zout.ariaLabel = t('a11y_zoom_out'); btn.zin.ariaLabel = t('a11y_zoom_in');
+  btn.quality.ariaLabel = t('a11y_quality');
+  btn.toggle.ariaLabel = t(controlsHidden ? 'a11y_show_controls' : 'a11y_hide_controls');
+  $('hintTitle').textContent = t('install_title');
+  $('hintSub').textContent = t('install_sub');
+  $('hintSteps').innerHTML = t('install_steps').replace('{share}', SHARE_ICON);
+  $('hintInstall').textContent = t('install_btn');
+  $('aboutText').textContent = t('about_text');
+  $('aboutSource').textContent = `${t('about_source')} · github.com/jeaxwdd/TrafficAI`;
+  $('aboutLicenses').textContent = t('about_licenses');
+  $('aboutClose').textContent = t('about_close');
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2300);
+}
+function setStatus(text, onTap) {
+  statusEl.textContent = text || '';
+  statusEl.style.display = text ? '' : 'none';
+  statusEl.classList.toggle('tap', !!onTap);
+  statusEl.onclick = onTap || null;
+}
+function setRecordingUi(rec) {
+  btn.rec.disabled = rec; btn.stop.disabled = !rec; btn.quality.disabled = rec;
+  btn.rec.classList.toggle('pulse', rec);
+}
+function setSaveReady(on) { btn.save.disabled = !on; }
+
+// ---------- Models (workers) ----------
+class ModelWorker {
+  constructor(threads) {
+    this.threads = threads;
+    this.w = new Worker(new URL('./detector-worker.js', import.meta.url), { type: 'module' });
+    this.seq = 0;
+    this.pending = new Map();
+    this.w.onmessage = (e) => {
+      const p = this.pending.get(e.data.id);
+      if (!p) return;
+      this.pending.delete(e.data.id);
+      e.data.error ? p.rej(new Error(e.data.error)) : p.res(e.data);
+    };
+    this.w.onerror = (e) => {
+      for (const p of this.pending.values()) p.rej(new Error(e.message || 'worker'));
+      this.pending.clear();
+    };
+  }
+  call(msg, transfer = []) {
+    const id = ++this.seq;
+    return new Promise((res, rej) => { this.pending.set(id, { res, rej }); this.w.postMessage({ ...msg, id }, transfer); });
+  }
+  load(key, model) { return this.call({ type: 'init', key, model, threads: this.threads }, [model.buffer]); }
+  async detect(key, lb, opts) {
+    const r = await this.call({ type: 'run', key, ...lb, ...opts }, [lb.buf]);
+    return r.dets;
+  }
+}
+
+/** Vehicle detection in its own worker; plate detector + OCR in a second worker (so detection never waits). */
+let vehicleDet = null, plateWorker = null;
+
+/**
+ * Draws the source region into the input size with grey padding (letterbox). rect: input in the
+ * frame's aspect ratio (256x448 in portrait), otherwise an L x L square.
+ */
+function letterbox(src, sx, sy, sw, sh, L, rect, ctx) {
+  const shortSide = clamp(Math.trunc((L * Math.min(sw, sh)) / Math.max(sw, sh) + 31) >> 5 << 5, 32, L);
+  const w = !rect ? L : sw >= sh ? L : shortSide;
+  const h = !rect ? L : sw >= sh ? shortSide : L;
+  const c = ctx.canvas;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const scale = Math.min(w / sw, h / sh);
+  const nw = Math.max(1, Math.trunc(sw * scale)), nh = Math.max(1, Math.trunc(sh * scale));
+  const padX = (w - nw) / 2, padY = (h - nh) / 2;
+  ctx.fillStyle = 'rgb(114,114,114)';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(src, sx, sy, sw, sh, padX, padY, nw, nh);
+  return { buf: ctx.getImageData(0, 0, w, h).data.buffer, w, h, scale, padX, padY };
+}
+
+const ctx2d = (c, read = false) => c.getContext('2d', read ? { willReadFrequently: true } : undefined);
+const newCanvas = (w = 1, h = 1) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+const frameCanvas = newCanvas(), fctx = ctx2d(frameCanvas, true);
+const detCtx = ctx2d(newCanvas(), true);
+const plateCtx = ctx2d(newCanvas(), true);
+const enrichCanvas = newCanvas(), ectx = ctx2d(enrichCanvas, true);
+const egoCtx = ctx2d(newCanvas(), true);
+const ocrCanvas = newCanvas(), octx = ctx2d(ocrCanvas, true);
+
+// ---------- Camera ----------
+let stream = null, track = null, caps = {};
+let zoomRaw = 1, zoomBase = 1, zoomQuietUntil = 0;
+const prefs = JSON.parse(localStorage.getItem('camera') || '{}');
+const QUALS = [
+  { k: 'UHD', label: '4K', w: 3840, h: 2160 },
+  { k: 'FHD', label: '1080p', w: 1920, h: 1080 },
+  { k: 'HD', label: '720p', w: 1280, h: 720 },
+  { k: 'SD', label: '480p', w: 640, h: 480 },
+];
+const zoomShown = () => zoomRaw / zoomBase;
+
+function stopCamera() {
+  stream?.getTracks().forEach((tr) => tr.stop());
+  stream = null; track = null; camReady = false;
+}
+
+let camGen = 0;
+async function startCamera() {
+  stopCamera();
+  // A newer start (e.g. the 'ended' handler) supersedes this one; stop quietly after each await.
+  const gen = ++camGen;
+  if (TEST_SRC) {
+    video.srcObject = null;
+    video.src = TEST_SRC;
+    video.loop = true;
+    await video.play();
+    camReady = true;
+    return;
+  }
+  const q = QUALS.find((x) => x.k === (prefs.quality || 'FHD')) || QUALS[1];
+  // Like Android: 60 fps is tried by default; if unsupported, the camera gives the closest.
+  const fps = prefs.fps || 60;
+  const s = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: fps } },
+  });
+  if (gen !== camGen) { s.getTracks().forEach((tr) => tr.stop()); return; }
+  stream = s;
+  const mine = track = s.getVideoTracks()[0];
+  track.addEventListener('ended', () => { if (track === mine && !document.hidden) openCamera(); });
+  // Like Android: some cameras accept 60 but deliver 30; ask once more with a minimum, keep 30 if refused.
+  if (fps >= 60 && (mine.getSettings().frameRate || 0) < 50) {
+    await mine.applyConstraints({ width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { min: 50, ideal: 60 } }).catch(() => {});
+  }
+  video.srcObject = s;
+  try { await video.play(); } catch (e) { if (gen !== camGen) return; throw e; }
+  if (gen !== camGen) return;
+  caps = track.getCapabilities?.() || {};
+  // On multi-camera iPhones zoom 1 = ultra wide; "1x" in the Camera app = 2.
+  zoomBase = /triple|dual wide/i.test(track.label) ? 2 : 1;
+  const z = caps.zoom;
+  zoomRaw = track.getSettings().zoom || z?.min || 1;
+  $('zpill').classList.toggle('hide', !(z && z.max > z.min));
+  $('zlabel').textContent = `${zoomShown().toFixed(1)}x`;
+  btn.quality.classList.remove('hide');
+  updateQualityLabel();
+  camReady = true;
+}
+
+function updateQualityLabel() {
+  const s = track?.getSettings() || {};
+  const short = Math.min(s.width || 1080, s.height || 1920);
+  const label = short >= 2160 ? '4K' : short >= 1080 ? '1080p' : short >= 720 ? '720p' : `${short}p`;
+  btn.quality.textContent = `${label}\n${Math.round(s.frameRate || 30)}`;
+}
+
+let zoomBusy = false, zoomWant = null;
+function applyZoom(shown) {
+  const z = caps.zoom;
+  if (!track || !z) return;
+  const raw = clamp(shown * zoomBase, z.min, z.max);
+  if (Math.abs(raw - zoomRaw) < 0.001) return;
+  zoomRaw = raw;
+  zoomQuietUntil = now() + 1500; // zoom enlarges boxes: the collision warning stays quiet
+  $('zlabel').textContent = `${zoomShown().toFixed(1)}x`;
+  zoomWant = raw;
+  if (zoomBusy) return;
+  zoomBusy = true;
+  (async () => {
+    while (zoomWant != null) {
+      const v = zoomWant; zoomWant = null;
+      await track?.applyConstraints({ advanced: [{ zoom: v }] }).catch(() => {});
+    }
+    zoomBusy = false;
+  })();
+}
+
+// Real camera frame rate (FPS on the HUD).
+let lastVf = 0;
+function onVideoFrame(ts) {
+  if (lastVf && ts > lastVf) {
+    const inst = 1000 / (ts - lastVf);
+    fpsEma = fpsEma === 0 ? inst : fpsEma * 0.93 + inst * 0.07;
+  }
+  lastVf = ts;
+  video.requestVideoFrameCallback(onVideoFrame);
+}
+
+// ---------- Detection loop ----------
+/** Analysis frame with a 720 short side from the preview (like Android grabPreview). */
+function grab() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh || video.readyState < 2) return false;
+  const s = Math.min(1, 720 / Math.min(vw, vh));
+  const w = Math.round(vw * s), h = Math.round(vh * s);
+  if (frameCanvas.width !== w || frameCanvas.height !== h) { frameCanvas.width = w; frameCanvas.height = h; }
+  fctx.drawImage(video, 0, 0, w, h);
+  frameW = w; frameH = h;
+  return true;
+}
+
+async function detectLoop() {
+  for (;;) {
+    const t0 = now();
+    if (document.hidden || !camReady || !vehicleDet || !grab()) { await sleep(100); continue; }
+    try {
+      await runDetection(t0);
+    } catch (e) {
+      console.warn('detect', e);
+      await sleep(200);
+    }
+    // Battery: ~10 Hz on an empty road, ~15 Hz otherwise. Full rate while recording.
+    const idle = stats.vehicles === 0 && objTracker.snapshot().length === 0;
+    const wait = (idle ? 100 : 66) - (now() - t0);
+    await sleep(wait > 0 && !recording ? wait : 0);
+  }
+}
+
+const boxW = (d) => d.box.r - d.box.l, boxH = (d) => d.box.b - d.box.t;
+
+async function runDetection(t0) {
+  const W = frameW, H = frameH;
+  const lb = letterbox(frameCanvas, 0, 0, W, H, DET_LONG, true, detCtx);
+  const tDet = now();
+  const all = await vehicleDet.detect('det', lb, { conf: 0.2, iou: 0.45, classFilter: DET_CLASSES, maxDet: 40 });
+  const detMs = now() - tDet;
+  const minVeh = Math.min(W, H) * 0.03;
+  const wheels = all.filter((d) => d.classId === 1 || d.classId === 3);
+  const dets = all.filter((v) => VEHICLE.has(v.classId) && v.score >= 0.25 && boxW(v) >= minVeh && boxH(v) >= minVeh &&
+    // From behind a car is wide; a narrow-tall "car" is a motorcycle/pedestrian.
+    !(v.classId === 2 && boxH(v) > boxW(v) * 1.25) &&
+    // If a motorcycle/bicycle was also found at the same spot, the car box is dropped.
+    !wheels.some((w) => { const b = R.copy(w.box); return R.intersect(b, v.box.l, v.box.t, v.box.r, v.box.b) && R.w(b) * R.h(b) > boxW(w) * boxH(w) * 0.6; }));
+  const persons = all.filter((d) => d.classId === 0 && d.score >= 0.3);
+  const riders = new Set();
+  const objs = [];
+  for (const w of wheels) {
+    // A rider is not a pedestrian; their box joins the vehicle: horizontally over the vehicle, feet at body level.
+    const wb = w.box, b = R.copy(wb), wh = R.h(wb);
+    for (const p of persons) {
+      if (riders.has(p)) continue;
+      const ov = Math.min(p.box.r, wb.r) - Math.max(p.box.l, wb.l);
+      const onTop = ov > boxW(p) * 0.5 && p.box.b >= wb.t + wh * 0.15 && p.box.b <= wb.b - wh * 0.08 && p.box.t < wb.t;
+      if (onTop) { riders.add(p); R.union(b, p.box); }
+    }
+    objs.push({ ...w, box: b });
+  }
+  // If the motorcycle was missed in this frame: the person inside the tracked motorcycle+rider box is the rider.
+  const knownWheels = objTracker.snapshot().filter((o) => o.classId === 1 || o.classId === 3).map((o) => o.state);
+  for (const p of persons) {
+    if (riders.has(p)) continue;
+    const inWheel = knownWheels.some((k) => {
+      const ix = Math.max(0, Math.min(k.r, p.box.r) - Math.max(k.l, p.box.l));
+      const iy = Math.max(0, Math.min(k.b, p.box.b) - Math.max(k.t, p.box.t));
+      return ix * iy > boxW(p) * boxH(p) * 0.8;
+    });
+    objs.push(inWheel ? { ...p, classId: 3 } : p);
+  }
+  // Traffic light: high confidence, tall thin box, not on top of a vehicle.
+  for (const l of all) {
+    if (l.classId === 9 && l.score >= 0.4 && Math.max(boxW(l), boxH(l)) >= Math.min(boxW(l), boxH(l)) * 1.4 &&
+      !dets.some((v) => R.contains(v.box, R.cx(l.box), R.cy(l.box)))) objs.push(l);
+  }
+  // Animals (cat/dog/horse/sheep/cow): single class 16.
+  for (const a of all) if (a.classId >= 15 && a.classId <= 19 && a.score >= 0.4) objs.push({ ...a, classId: 16 });
+  // STOP sign: high confidence, near-square box; color check below.
+  for (const s of all) if (s.classId === 11 && s.score >= 0.5 && boxW(s) >= boxH(s) * 0.75 && boxW(s) <= boxH(s) * 1.33) objs.push(s);
+
+  updateEgoMotion(dets, objs);
+  const tracks = tracker.update(dets, t0);
+  const others = objTracker.update(objs, t0);
+  let pedWarn = false, animalWarn = false;
+  const short = Math.min(W, H);
+  for (const o of others) {
+    const cx = R.cx(o.state) / W;
+    if (o.classId === 9) lightState(o);
+    else if (o.classId === 11) verifyStopSign(o);
+    else if (o.classId === 16) {
+      o.danger = o.hits >= 3 && cx >= 0.25 && cx <= 0.75 && o.state.b > H * 0.55 && R.w(o.state) > short * 0.08;
+      if (o.danger) animalWarn = true;
+    } else if (o.classId === 0) {
+      // In our path: middle 40% lane, feet in the lower half, large enough; at least 4 hits.
+      o.danger = o.hits >= 4 && cx >= 0.3 && cx <= 0.7 && o.state.b > H * 0.55 && R.h(o.state) > H * 0.12;
+      if (o.danger) pedWarn = true;
+    }
+  }
+  if (lastDetAt) {
+    const inst = 1000 / Math.max(1, t0 - lastDetAt);
+    detFpsEma = detFpsEma === 0 ? inst : detFpsEma * 0.9 + inst * 0.1;
+  }
+  lastDetAt = t0;
+
+  if (tracks.some((tr) => tr.confirmed) && !enrichBusy && t0 - lastEnrichAt >= 250 && plateWorker) {
+    lastEnrichAt = t0;
+    enrichBusy = true;
+    if (enrichCanvas.width !== W || enrichCanvas.height !== H) { enrichCanvas.width = W; enrichCanvas.height = H; }
+    ectx.drawImage(frameCanvas, 0, 0);
+    enrich(tracks.filter((tr) => tr.confirmed), now()).catch((e) => console.warn('enrich', e)).finally(() => { enrichBusy = false; });
+  }
+
+  // Collision warning: a close vehicle box in the lane straight ahead grows quickly.
+  let fcw = false;
+  for (const tr of tracks) {
+    const cx = R.cx(tr.state) / W;
+    const near = tr.hits >= 5 && cx >= 0.4 && cx <= 0.6 && R.w(tr.state) > short * 0.2;
+    tr.danger = near && tr.growth > (tr.danger ? 0.3 : 0.6) && now() > zoomQuietUntil;
+    if (tr.danger) fcw = true;
+  }
+  const focal = FOCAL_RATIO * Math.max(W, H);
+  for (const tr of tracks) {
+    const dm = distanceMeters(R.w(tr.state), R.h(tr.state), focal, zoomShown());
+    tr.distanceM = tr.distanceM <= 0.5 ? dm : tr.distanceM * 0.8 + dm * 0.2;
+  }
+  if (frameCount++ % 30 === 0) {
+    console.log(`perf cam=${fpsEma | 0}fps det=${detFpsEma | 0}fps ${detMs | 0}ms n=${dets.length} trk=${tracks.length} ${W}x${H} ego=${egoEma.toFixed(1)}/${egoMoving}`);
+  }
+  const shown = tracker.snapshot();
+  stats = {
+    vehicles: shown.length,
+    moving: shown.filter((s) => s.moving).length,
+    plates: shown.filter((s) => s.plate).length,
+    fps: (fpsEma || track?.getSettings().frameRate || 0) | 0,
+    capacity: capacity(W, H),
+    hostConf: shown.reduce((m, s) => Math.max(m, s.conf), 0),
+    zoom: zoomShown(),
+    pedWarning: pedWarn,
+    fcwWarning: fcw,
+    animalWarning: animalWarn,
+  };
+  window.__trafficai = { stats, detMs, detFps: detFpsEma, egoMoving, tracks: shown, objects: objTracker.snapshot() };
+}
+
+/** Distance: focalPx * realWidth / boxWidth (side view ~4.4 m, front/back ~1.8 m). */
+function distanceMeters(bw, bh, focalPx, zoom) {
+  if (bw <= 4 || focalPx <= 0) return 0;
+  const realWidth = bw / Math.max(1, bh) > 2.2 ? 4.4 : 1.8;
+  return clamp((focalPx * Math.max(1, zoom) * realWidth) / bw, 0, 250);
+}
+
+function clampRect(b, w, h) {
+  const l = clamp(Math.trunc(b.l), 0, w - 1);
+  const tp = clamp(Math.trunc(b.t), 0, h - 1);
+  const r = clamp(Math.trunc(b.r), l + 1, w);
+  const bo = clamp(Math.trunc(b.b), tp + 1, h);
+  if (r - l < 16 || bo - tp < 8) return null;
+  return { l, t: tp, r, b: bo, w: r - l, h: bo - tp };
+}
+
+// ---------- Our own vehicle's motion: frame-to-frame change of the background outside objects ----------
+let egoPrev = null, egoEma = 0, egoMoving = false;
+function updateEgoMotion(dets, objs) {
+  // Every 4th pixel (same sampling density as Android), cell average.
+  const ew = Math.max(EGO_G, Math.round(frameW / 4)), eh = Math.max(EGO_G, Math.round(frameH / 4));
+  const c = egoCtx.canvas;
+  if (c.width !== ew || c.height !== eh) { c.width = ew; c.height = eh; }
+  egoCtx.drawImage(frameCanvas, 0, 0, ew, eh);
+  const px = egoCtx.getImageData(0, 0, ew, eh).data;
+  const cur = new Float32Array(EGO_G * EGO_G), cnt = new Uint16Array(EGO_G * EGO_G);
+  for (let y = 0; y < eh; y++) {
+    const base = Math.trunc((y * EGO_G) / eh) * EGO_G;
+    for (let x = 0, i = y * ew * 4; x < ew; x++, i += 4) {
+      const k = base + Math.trunc((x * EGO_G) / ew);
+      cur[k] += px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11;
+      cnt[k]++;
+    }
+  }
+  for (let i = 0; i < cur.length; i++) if (cnt[i]) cur[i] /= cnt[i];
+  const prev = egoPrev;
+  egoPrev = cur;
+  if (!prev) return;
+  const sx = frameW / EGO_G, sy = frameH / EGO_G;
+  // Objects (expanded boxes) and tracked vehicles are not counted: background only.
+  const mask = [...dets.map((d) => d.box), ...objs.map((o) => o.box), ...tracker.snapshot().map((s) => s.state)].map((b) => {
+    const iw = R.w(b) * 0.25, ih = R.h(b) * 0.25;
+    return R.of(b.l - iw, b.t - ih, b.r + iw, b.b + ih);
+  });
+  let sum = 0, n = 0;
+  for (let i = 0; i < cur.length; i++) {
+    const x = ((i % EGO_G) + 0.5) * sx, y = (Math.trunc(i / EGO_G) + 0.5) * sy;
+    if (mask.some((m) => R.contains(m, x, y))) continue;
+    sum += Math.abs(cur[i] - prev[i]); n++;
+  }
+  if (n < 60) return;
+  egoEma = egoEma * 0.85 + (sum / n) * 0.15;
+  egoMoving = egoMoving ? egoEma > EGO_OFF : egoEma > EGO_ON;
+  tracker.egoMoving = egoMoving;
+}
+
+/** Walks the pixels of a region with a step: fn(r, g, b). */
+function samplePixels(r, maxSamples, fn) {
+  const px = fctx.getImageData(r.l, r.t, r.w, r.h).data;
+  const n = r.w * r.h;
+  const step = Math.max(1, Math.trunc(n / maxSamples));
+  let count = 0;
+  for (let i = 0; i < n; i += step, count++) fn(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+  return count;
+}
+
+/** STOP sign: >=35% of the interior saturated red and >=3% white text; 3 frames in a row. */
+function verifyStopSign(o) {
+  const s = o.state, iw = R.w(s) * 0.12, ih = R.h(s) * 0.12;
+  const r = clampRect(R.of(s.l + iw, s.t + ih, s.r - iw, s.b - ih), frameW, frameH);
+  if (!r || r.w < 8 || r.h < 8) return;
+  let red = 0, white = 0;
+  const n = samplePixels(r, 800, (rr, gg, bb) => {
+    if (rr > 90 && rr > gg * 1.8 && rr > bb * 1.6) red++;
+    else if (Math.min(rr, gg, bb) > 165 && Math.max(rr, gg, bb) - Math.min(rr, gg, bb) < 40) white++;
+  });
+  const ok = red >= n * 0.35 && white >= n * 0.03;
+  o.verifyHits = ok ? Math.min(o.verifyHits + 1, 6) : Math.max(o.verifyHits - 2, 0);
+  if (o.verifyHits >= 3) o.colorName = 'STOP';
+  else if (o.verifyHits === 0) o.colorName = null;
+}
+
+/** Traffic light: bright, saturated pixels counted by hue; 2 votes in a row. */
+function lightState(o) {
+  const r = clampRect(o.state, frameW, frameH);
+  if (!r || r.w < 4 || r.h < 8) return;
+  let red = 0, yel = 0, grn = 0;
+  samplePixels(r, 1500, (rr, gg, bb) => {
+    const mx = Math.max(rr, gg, bb), mn = Math.min(rr, gg, bb);
+    if (mx < 150 || mx - mn < 60) return;
+    if (rr >= gg && rr >= bb) gg > rr * 0.62 ? yel++ : red++;
+    else if (gg >= rr && gg >= bb) rr > gg * 0.75 ? yel++ : grn++;
+    else if (gg > rr * 1.2) grn++; // blue-green LED
+  });
+  const best = Math.max(red, yel, grn);
+  if (best < 3) return;
+  const key = best === red ? 'RED' : best === grn ? 'GREEN' : 'YELLOW';
+  for (const k of [...o.colorVotes.keys()]) if (k !== key) o.colorVotes.delete(k);
+  o.colorVotes.set(key, (o.colorVotes.get(key) ?? 0) + 1);
+  if (o.colorVotes.get(key) >= 2) o.colorName = key;
+}
+
+// ---------- Plate reading ----------
+let enrichBusy = false, lastEnrichAt = 0;
+
+async function enrich(list, tNow) {
+  // At most 2 vehicles per round; once the time budget is used up the rest wait for the next round.
+  let plateBudget = 2;
+  const deadline = now() + ENRICH_BUDGET_MS;
+  const W = enrichCanvas.width, H = enrichCanvas.height;
+  for (const tr of list.sort((a, b) => b.area - a.area)) {
+    const rect = clampRect(tr.state, W, H);
+    if (!rect || rect.w < 24 || rect.h < 24) continue;
+    updateBestCrop(rect, tr);
+    if (plateBudget <= 0 || now() > deadline) continue;
+    // Final: the best read has 3 votes and at least 2 more than the runner-up.
+    const sorted = [...tr.plateVotes.values()].sort((a, b) => b - a);
+    const settled = (sorted[0] ?? 0) >= 3 && (sorted[0] ?? 0) - (sorted[1] ?? 0) >= 2;
+    if (settled || tNow - tr.lastPlateAt < 500) continue;
+    if (rect.w < Math.min(W, H) * 0.12) continue;
+    tr.lastPlateAt = tNow;
+    tr.plateAttempts++;
+    plateBudget--;
+    await readPlate(rect, tr, deadline);
+  }
+}
+
+/** The vehicle's largest/sharpest crop; for the thumbnail (recent reads). */
+function updateBestCrop(r, tr) {
+  const score = r.w * r.h * sharpness(r);
+  if (score <= tr.bestScore * 1.15) return;
+  tr.bestScore = score;
+  tr.bestAt = now();
+  if (r.w >= 120 && tr.bestScore > tr.thumbScore * 1.4) {
+    const c = tr.thumb || newCanvas(160, 100);
+    c.getContext('2d').drawImage(enrichCanvas, r.l, r.t, r.w, r.h, 0, 0, 160, 100);
+    tr.thumb = c;
+    tr.thumbScore = tr.bestScore;
+  }
+}
+
+function sharpness(r) {
+  const px = ectx.getImageData(r.l, r.t, r.w, r.h).data;
+  let sum = 0;
+  for (let row = 0; row < 16; row++) {
+    const y = Math.trunc((r.h * row) / 16);
+    let prev = -1;
+    for (let col = 0; col < 16; col++) {
+      const i = (y * r.w + Math.trunc((r.w * col) / 16)) * 4;
+      const lum = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
+      if (prev >= 0) sum += Math.abs(lum - prev);
+      prev = lum;
+    }
+  }
+  return sum / 256;
+}
+
+/** The plate is searched in the lower 70% of the vehicle; the best two candidates go to OCR, reads are voted on. */
+async function readPlate(car, tr, deadline) {
+  const W = enrichCanvas.width, H = enrichCanvas.height;
+  const top = car.t + Math.trunc(car.h * 0.3);
+  const rh = car.b - top;
+  if (rh < 16) return;
+  const lb = letterbox(enrichCanvas, car.l, top, car.w, rh, 640, false, plateCtx);
+  const found = await plateWorker.detect('plate', lb, { conf: 0.1, iou: 0.4, classFilter: null, maxDet: 3 });
+  const carCx = (car.l + car.r) / 2;
+  for (const p of found.sort((a, b) => b.score - a.score).slice(0, 2)) {
+    if (now() > deadline) return;
+    const b = R.of(p.box.l + car.l, p.box.t + top, p.box.r + car.l, p.box.b + top);
+    if (R.w(b) < 20) continue;
+    // With vehicles side by side, do not read the neighbour's plate.
+    if (Math.abs(R.cx(b) - carCx) > car.w * 0.3) continue;
+    const padX = R.w(b) * 0.08, padY = R.h(b) * 0.2;
+    const pr = clampRect(R.of(b.l - padX, b.t - padY, b.r + padX, b.b + padY), W, H);
+    if (!pr) continue;
+    const read = await ocrRead(pr);
+    console.log(`PLATE score=${p.score.toFixed(2)} ${pr.w}x${pr.h} read=${read}`);
+    if (read) {
+      tr.plateVotes.set(read, (tr.plateVotes.get(read) ?? 0) + 1);
+      tr.plate = bestPlate(tr.plateVotes);
+      return;
+    }
+  }
+}
+
+/**
+ * Plate OCR (instead of ML Kit): a small ONNX model trained for plates (fast-plate-ocr,
+ * cct_s_v2_global; includes Turkey). Input 128x64 RGB, output 10 character slots.
+ * Low-confidence reads are dropped; a valid TR pattern + voting filters out a single wrong read.
+ */
+const OCR_W = 128, OCR_H = 64, OCR_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_', OCR_MIN_CONF = 0.4;
+async function ocrRead(r) {
+  if (r.w < 16 || r.h < 8) return null;
+  ocrCanvas.width = OCR_W; ocrCanvas.height = OCR_H;
+  octx.drawImage(enrichCanvas, r.l, r.t, r.w, r.h, 0, 0, OCR_W, OCR_H);
+  const px = octx.getImageData(0, 0, OCR_W, OCR_H).data;
+  const rgb = new Uint8Array(OCR_W * OCR_H * 3);
+  for (let i = 0, j = 0; j < rgb.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+  const { probs, dims } = await plateWorker.call({ type: 'ocr', key: 'ocr', buf: rgb.buffer, w: OCR_W, h: OCR_H }, [rgb.buffer]);
+  const slots = dims[1], n = dims[2];
+  let text = '', minConf = 1;
+  for (let s = 0; s < slots; s++) {
+    let best = 0;
+    for (let k = 1; k < n; k++) if (probs[s * n + k] > probs[s * n + best]) best = k;
+    const ch = OCR_ALPHABET[best];
+    if (ch === '_') continue;
+    text += ch;
+    minConf = Math.min(minConf, probs[s * n + best]);
+  }
+  return minConf >= OCR_MIN_CONF ? parsePlate(text) : null;
+}
+
+// ---------- Drawing (every screen frame) ----------
+let lastRaf = 0;
+function renderFrame(ts) {
+  const dt = lastRaf ? ts - lastRaf : 16;
+  lastRaf = ts;
+  tracker.advance(dt);
+  objTracker.advance(dt);
+  drawOverlay();
+  if (recording) drawRecordFrame();
+  requestAnimationFrame(renderFrame);
+}
+
+function drawOverlay() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(stage.clientWidth * dpr), ch = Math.round(stage.clientHeight * dpr);
+  if (hudCanvas.width !== cw || hudCanvas.height !== ch) { hudCanvas.width = cw; hudCanvas.height = ch; }
+  hctx.clearRect(0, 0, cw, ch);
+  const opts = { stats, recording, elapsedMs: elapsed(), showHost: !controlsHidden };
+  if (frameW && frameH) {
+    // Same mapping as object-fit: cover (Android FILL_CENTER).
+    const s = Math.max(cw / frameW, ch / frameH);
+    const ox = (cw - frameW * s) / 2, oy = (ch - frameH * s) / 2;
+    opts.map = (r) => R.of(ox + r.l * s, oy + r.t * s, ox + r.r * s, oy + r.b * s);
+    opts.tracks = tracker.snapshot();
+    opts.objects = objTracker.snapshot();
+  }
+  hud.draw(hctx, cw, ch, dpr, opts);
+}
+
+const elapsed = () => (recording && recordStart ? now() - recordStart : 0);
+
+// ---------- Recording: video frame + HUD on one canvas, with MediaRecorder ----------
+const recCanvas = newCanvas(), rctx = recCanvas.getContext('2d');
+let recorder = null, recChunks = [], micStream = null, recStream = null, lastBlob = null;
+
+function drawRecordFrame() {
+  const W = recCanvas.width, H = recCanvas.height;
+  rctx.drawImage(video, 0, 0, W, H);
+  if (!frameW) return;
+  // The HUD should look like the on-screen proportions: density from the short side.
+  const d = Math.min(W, H) / Math.max(1, Math.min(stage.clientWidth, stage.clientHeight));
+  const sx = W / frameW, sy = H / frameH;
+  hud.draw(rctx, W, H, d, {
+    tracks: tracker.snapshot(), objects: objTracker.snapshot(), stats, recording: true, elapsedMs: elapsed(),
+    map: (r) => R.of(r.l * sx, r.t * sy, r.r * sx, r.b * sy),
+  });
+}
+
+async function startRecording() {
+  if (recording || recStarting) return;
+  recStarting = true;
+  try {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) throw new Error('video');
+    const s = Math.min(1, 1920 / Math.max(vw, vh));
+    recCanvas.width = Math.round((vw * s) / 2) * 2;
+    recCanvas.height = Math.round((vh * s) / 2) * 2;
+    rctx.drawImage(video, 0, 0, recCanvas.width, recCanvas.height);
+    const fps = clamp(Math.round(track?.getSettings().frameRate || 30), 24, 60);
+    recStream = recCanvas.captureStream(fps);
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStream.getAudioTracks().forEach((a) => recStream.addTrack(a));
+    } catch { micStream = null; } // silent recording without microphone permission
+    const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const bits = clamp(recCanvas.width * recCanvas.height * fps * 0.12, 2e6, 16e6);
+    recorder = new MediaRecorder(recStream, { ...(mime && { mimeType: mime }), videoBitsPerSecond: bits, audioBitsPerSecond: 128000 });
+    recChunks = [];
+    const rec = recorder;
+    rec.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
+    rec.onstop = () => onRecordFinalized(new Blob(recChunks, { type: rec.mimeType || mime || 'video/mp4' }));
+    rec.start(1000);
+    recording = true;
+    recordStart = now();
+    setRecordingUi(true);
+    setSaveReady(true);
+    toast(t('toast_rec_started'));
+  } catch (e) {
+    console.error('rec', e);
+    releaseRecordStreams();
+    toast(`${t('toast_rec_failed')}: ${e.message}`);
+  } finally {
+    recStarting = false;
+  }
+}
+
+function releaseRecordStreams() {
+  micStream?.getTracks().forEach((tr) => tr.stop());
+  recStream?.getTracks().forEach((tr) => tr.stop());
+  micStream = recStream = null;
+}
+
+function stopRecording() {
+  if (!recording) return;
+  recording = false;
+  setRecordingUi(false);
+  try { recorder?.stop(); } catch {}
+  recorder = null;
+  releaseRecordStreams();
+}
+
+function onRecordFinalized(blob) {
+  console.log(`record done ${blob.size}B ${blob.type} ${recCanvas.width}x${recCanvas.height}`);
+  if (blob.size > 1024) {
+    lastBlob = blob;
+    // Keep the recording even if the page closes (Android: unsaved file in the cache).
+    idb('readwrite', (s) => s.put(blob, 'last')).catch(() => {});
+    if (saveAfterStop) { saveAfterStop = false; saveVideo(); return; }
+    setSaveReady(true);
+    toast(t('toast_rec_done'));
+  } else {
+    saveAfterStop = false;
+    setSaveReady(!!lastBlob);
+    toast(t('toast_rec_empty'));
+  }
+}
+
+/** iOS: share sheet -> "Save Video" into Photos. Others: download. */
+async function saveVideo() {
+  if (recording) { saveAfterStop = true; setSaveReady(false); stopRecording(); return; }
+  const blob = lastBlob;
+  if (!blob) return;
+  setSaveReady(false); // a double tap must not open two copies
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  const name = `TrafficAI_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${blob.type.includes('webm') ? 'webm' : 'mp4'}`;
+  const file = new File([blob], name, { type: blob.type || 'video/mp4' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      toast(t('toast_share_hint'));
+      await navigator.share({ files: [file] });
+    } else {
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    if (lastBlob === blob) lastBlob = null;
+    idb('readwrite', (s) => s.delete('last')).catch(() => {});
+    btn.save.classList.remove('flash'); void btn.save.offsetWidth; btn.save.classList.add('flash');
+    toast(t('toast_saved'));
+  } catch (e) {
+    setSaveReady(!!lastBlob);
+    // If the recording was stopped and auto-share was tried, the tap may have expired.
+    if (e.name === 'NotAllowedError') toast(t('toast_save_again'));
+    else if (e.name !== 'AbortError') toast(t('toast_save_failed'));
+  }
+}
+
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    const open = indexedDB.open('trafficai', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('rec');
+    open.onerror = () => rej(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('rec', mode);
+      const q = fn(tx.objectStore('rec'));
+      tx.oncomplete = () => { db.close(); res(q.result); };
+      tx.onerror = () => { db.close(); rej(tx.error); };
+    };
+  });
+}
+
+// ---------- Quality / FPS menu ----------
+function showQualityMenu() {
+  if (recording || !track) return;
+  const menu = $('menu');
+  if (menu.classList.contains('open')) { menu.classList.remove('open'); return; }
+  const maxLong = Math.max(caps.width?.max || 1920, caps.height?.max || 1080);
+  const quals = QUALS.filter((q) => q.w <= maxLong);
+  const fpsList = [60, 30].filter((f) => f === 30 || f <= (caps.frameRate?.max || 30));
+  const s = track.getSettings();
+  const curQ = prefs.quality || 'FHD', curF = Math.round(s.frameRate || 30) >= 45 ? 60 : 30;
+  menu.innerHTML = `<div class="t">${t('menu_title')}</div>`;
+  for (const q of quals) for (const f of fpsList) {
+    const b = document.createElement('button');
+    b.textContent = `${q.label} · ${f} FPS`;
+    b.className = q.k === curQ && f === curF ? 'on' : '';
+    b.onclick = () => {
+      menu.classList.remove('open');
+      prefs.quality = q.k; prefs.fps = f;
+      localStorage.setItem('camera', JSON.stringify(prefs));
+      startCamera().catch((e) => toast(`${t('toast_camera_failed')}: ${e.message}`));
+    };
+    menu.append(b);
+  }
+  const about = document.createElement('button');
+  about.textContent = t('menu_about');
+  about.className = 'sep';
+  about.onclick = () => { menu.classList.remove('open'); $('about').classList.add('open'); };
+  menu.append(about);
+  menu.classList.add('open');
+}
+
+// ---------- Events ----------
+btn.rec.onclick = () => startRecording();
+btn.stop.onclick = () => stopRecording();
+btn.save.onclick = () => saveVideo();
+btn.quality.onclick = (e) => { e.stopPropagation(); showQualityMenu(); };
+btn.zout.onclick = () => applyZoom(zoomShown() - 0.5);
+btn.zin.onclick = () => applyZoom(zoomShown() + 0.5);
+btn.lang.onclick = () => {
+  // The language cannot change while recording; fast repeated taps are ignored.
+  if (recording) { toast(t('toast_lang_rec')); return; }
+  if (now() - langSwitchAt < 800) return;
+  langSwitchAt = now();
+  toggleLang();
+  applyTexts();
+};
+btn.toggle.onclick = () => {
+  controlsHidden = !controlsHidden;
+  $('row').classList.toggle('hidden', controlsHidden);
+  btn.toggle.classList.toggle('up', controlsHidden);
+  btn.quality.style.visibility = controlsHidden ? 'hidden' : '';
+  $('menu').classList.remove('open');
+  applyTexts();
+};
+document.addEventListener('click', (e) => { if (!$('menu').contains(e.target)) $('menu').classList.remove('open'); });
+$('aboutClose').onclick = () => $('about').classList.remove('open');
+$('about').onclick = (e) => { if (e.target === $('about')) $('about').classList.remove('open'); };
+
+// Two-finger zoom.
+let pinchDist = 0, pinchZoom = 1;
+const touchDist = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+stage.addEventListener('touchstart', (e) => { if (e.touches.length === 2) { pinchDist = touchDist(e); pinchZoom = zoomShown(); } }, { passive: true });
+stage.addEventListener('touchmove', (e) => {
+  if (e.touches.length === 2 && pinchDist) applyZoom(pinchZoom * (touchDist(e) / pinchDist));
+  if (e.touches.length > 1) e.preventDefault();
+}, { passive: false });
+stage.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinchDist = 0; }, { passive: true });
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+// Keep the screen on (Android FLAG_KEEP_SCREEN_ON).
+let wakeLock = null;
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    // When going to the background, the recording is finished cleanly (bound to SAVE).
+    stopRecording();
+  } else {
+    keepAwake();
+    if (!TEST_SRC && camReady && (!track || track.readyState === 'ended')) startCamera().catch(() => {});
+  }
+});
+
+// ---------- Setup ----------
+/** sw.js adds COOP/COEP headers: the page reloads once for multithreaded WASM. */
+async function ensureIsolation() {
+  if (!('serviceWorker' in navigator)) return;
+  try { await navigator.serviceWorker.register('./sw.js'); } catch { return; }
+  // Safari: offline cache only; no reload/isolation.
+  if (SAFARI || self.crossOriginIsolated || sessionStorage.getItem('coi-reload')) return;
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller) {
+    await new Promise((r) => { navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }); setTimeout(r, 3000); });
+  }
+  if (navigator.serviceWorker.controller) {
+    sessionStorage.setItem('coi-reload', '1');
+    location.reload();
+    await new Promise(() => {});
+  }
+}
+
+/** Download progress is shown on first launch; later launches use the cache. */
+async function fetchWithProgress(urls, onProgress) {
+  const sizes = urls.map(() => 0), got = urls.map(() => 0);
+  const report = () => {
+    const total = sizes.reduce((a, b) => a + b, 0);
+    if (total) onProgress(Math.min(99, Math.round((100 * got.reduce((a, b) => a + b, 0)) / total)));
+  };
+  return Promise.all(urls.map(async (u, i) => {
+    const res = await fetch(u);
+    if (!res.ok) throw new Error(`${u}: ${res.status}`);
+    sizes[i] = +res.headers.get('content-length') || 4e6;
+    const reader = res.body.getReader(), parts = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got[i] = Math.min(sizes[i], got[i] + value.length);
+      report();
+    }
+    const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }));
+}
+
+// Add to Home Screen card: iOS shows the Share steps, Chrome/Android gets an Install button.
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; showInstallHint(); });
+window.addEventListener('appinstalled', () => $('hint').classList.remove('show'));
+
+function showInstallHint() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const closedAt = +localStorage.getItem('hint-closed') || 0;
+  if (installed || Date.now() - closedAt < 7 * 864e5 || !(ios || installEvt)) return; // shown again a week after closing
+  const hint = $('hint');
+  hint.classList.toggle('prompt', !ios && !!installEvt);
+  hint.classList.add('show');
+  $('hintClose').onclick = () => { hint.classList.remove('show'); localStorage.setItem('hint-closed', String(Date.now())); };
+  $('hintInstall').onclick = async () => {
+    hint.classList.remove('show');
+    installEvt?.prompt();
+    if ((await installEvt?.userChoice)?.outcome !== 'accepted') localStorage.setItem('hint-closed', String(Date.now()));
+    installEvt = null;
+  };
+  clearTimeout(showInstallHint.timer);
+  showInstallHint.timer = setTimeout(() => hint.classList.remove('show'), 20000);
+}
+
+async function openCamera() {
+  try {
+    await startCamera();
+    setStatus('');
+  } catch (e) {
+    console.error('camera', e);
+    if (e.name === 'NotAllowedError' && !stream) setStatus(t('toast_camera_required'), () => openCamera());
+    else if (e.name === 'NotAllowedError') setStatus(t('status_tap'), () => openCamera()); // playback needs a tap
+    else setStatus(`${t('toast_camera_failed')}\n${e.message}`, () => openCamera());
+  }
+}
+
+async function boot() {
+  applyTexts();
+  // Show unexpected errors on screen (no console on a phone; can be reported with a screenshot).
+  addEventListener('error', (e) => toast(`ERR ${e.message}`));
+  addEventListener('unhandledrejection', (e) => toast(`ERR ${e.reason?.message || e.reason}`));
+  if (!TEST_SRC && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
+    // Safari opens the camera only on an https:// page (no camera when opened via http://IP).
+    setStatus(t('status_https'));
+    return;
+  }
+  setRecordingUi(false);
+  setSaveReady(false);
+  showInstallHint();
+  keepAwake();
+  requestAnimationFrame(renderFrame);
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) video.requestVideoFrameCallback(onVideoFrame);
+  idb('readonly', (s) => s.get('last')).then((b) => { if (b && b.size > 1024 && !lastBlob) { lastBlob = b; setSaveReady(true); } }).catch(() => {});
+
+  await ensureIsolation();
+  setStatus(t('status_loading'));
+  let models;
+  try {
+    // The camera does not open while the models load: so the first frames are not wasted.
+    models = await fetchWithProgress(['models/yolov8n_int8.onnx', 'models/plate_int8.onnx', 'models/plate_ocr.onnx', 'vendor/ort-wasm-simd-threaded.wasm'],
+      (p) => setStatus(`${t('status_loading')}\n${p}%`));
+    const threads = SAFARI ? 1 : clamp((navigator.hardwareConcurrency || 2) - 1, 1, 4);
+    const detModel = models[0].slice(); // second copy in case the first attempt fails
+    let first = null;
+    try {
+      first = new ModelWorker(threads);
+      await first.load('det', models[0]);
+      vehicleDet = first;
+    } catch (e) {
+      // Multithreaded WASM cannot allocate memory on some devices: retry with a single thread.
+      console.warn('det threads', e);
+      first?.w.terminate();
+      const vw = new ModelWorker(1);
+      await vw.load('det', detModel);
+      vehicleDet = vw;
+    }
+  } catch (e) {
+    console.error('model load', e);
+    setStatus(t('status_model_failed'));
+    toast(`${t('toast_model_failed')}: ${e.message}`);
+    return;
+  }
+  setStatus(t('status_camera')); // until the permission prompt is answered
+  await openCamera();
+  detectLoop();
+  // Plate detector + OCR on a single thread: no fighting with detection for the cores.
+  try {
+    const pw = new ModelWorker(1);
+    await pw.load('plate', models[1]);
+    await pw.load('ocr', models[2]);
+    plateWorker = pw;
+    console.log('plate/ocr ready');
+  } catch (e) {
+    console.warn('plate/ocr', e);
+  }
+}
+
+boot();

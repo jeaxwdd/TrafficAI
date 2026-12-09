@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>TrafficAI</title>
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="TrafficAI">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  body { font: bold 9.5px ui-monospace, Menlo, Consolas, monospace; color: #fff; touch-action: none; }
+  /* The status bar/notch area stays black; the HUD starts below it. */
+  #stage { position: fixed; top: env(safe-area-inset-top); left: env(safe-area-inset-left);
+    right: env(safe-area-inset-right); bottom: 0; overflow: hidden; }
+  #cam, #hud { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #cam { object-fit: cover; background: #000; }
+  #status { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center;
+    font-size: 11px; font-weight: normal; letter-spacing: 0.12em; color: rgba(255,255,255,0.8); white-space: pre-line; pointer-events: none; }
+  #status.tap { pointer-events: auto; padding: 14px 20px; border: 1px solid rgba(255,255,255,.4); border-radius: 16px; background: rgba(10,10,10,.8); }
+
+  .pill { display: flex; align-items: center; padding: 4px; gap: 4px; background: rgba(10,10,10,0.8);
+    border: 1px solid rgba(255,255,255,0.33); border-radius: 20px;
+    transition: opacity .2s, transform .24s cubic-bezier(.34,1.56,.64,1); }
+  #row { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; }
+  #row.hidden .pill { opacity: 0; transform: translateY(26px) scale(.82); pointer-events: none; transition: opacity .2s, transform .2s; }
+  /* On narrow iPhones (375-390 pt) both strips fit side by side. */
+  .btn { width: min(52px, 12vw); height: 48px; display: flex; align-items: center; justify-content: center; text-align: center;
+    border-radius: 16px; background: rgba(255,255,255,0.1); border: 1px solid; color: var(--a);
+    border-color: color-mix(in srgb, var(--a) 40%, transparent); font: inherit; padding: 0; white-space: pre-line;
+    transition: opacity .15s, transform .12s; }
+  .btn:active { transform: scale(.92); }
+  .btn:disabled { opacity: .35; }
+  .btn.sq { width: min(48px, 11.5vw); }
+  #rec { --a: #ff3b30; } #stop { --a: #fff; } #save { --a: #34c759; } #lang { --a: #7fe7ff; }
+  #zout, #zin { --a: #fff; font-size: 16px; }
+  #zlabel { width: min(46px, 11vw); text-align: center; color: rgba(255,255,255,.9); }
+  #rec.pulse { animation: pulse .62s ease-in-out infinite alternate; }
+  @keyframes pulse { to { transform: scale(1.1); } }
+  #save.flash { animation: flash .3s ease-out; }
+  @keyframes flash { 40% { transform: scale(1.22); } }
+  #toggle { position: absolute; right: 10px; bottom: 114px; width: 40px; height: 40px; border-radius: 15px;
+    background: rgba(10,10,10,.8); border: 1px solid rgba(255,255,255,.33); color: rgba(255,255,255,.9);
+    font: bold 16px ui-monospace, Menlo, monospace; padding: 0; transition: transform .24s; }
+  #toggle.up { transform: rotate(180deg); }
+  #quality { --a: rgba(255,255,255,.9); position: absolute; right: 10px; top: 74px; width: 50px; height: 38px;
+    font-size: 8px; border-radius: 12px; background: rgba(10,10,10,.7); border-color: rgba(255,255,255,.33); }
+  #quality.hide { visibility: hidden; }
+  #zpill.hide { display: none; }
+  #menu { position: absolute; right: 10px; top: 116px; min-width: 150px; padding: 6px 0; background: rgba(20,20,20,.96);
+    border: 1px solid rgba(255,255,255,.25); border-radius: 14px; display: none; font-size: 12px; font-weight: normal; }
+  #menu.open { display: block; }
+  #menu .t { padding: 4px 14px 6px; color: rgba(255,255,255,.5); font-size: 10px; letter-spacing: .1em; }
+  #menu button { display: block; width: 100%; text-align: left; padding: 10px 14px; background: none; border: 0; color: #fff; font: inherit; }
+  #menu button.on::after { content: '  ✓'; color: #34c759; }
+  #toast { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); max-width: 86%; padding: 9px 16px;
+    background: rgba(40,40,40,.92); border-radius: 18px; font-size: 12px; font-weight: normal; text-align: center;
+    opacity: 0; transition: opacity .25s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #hint { position: absolute; left: 50%; top: 120px; transform: translateX(-50%); width: min(420px, calc(100% - 24px)); box-sizing: border-box;
+    display: none; gap: 12px; align-items: center; padding: 12px; background: rgba(18,18,20,.94); border: 1px solid rgba(255,255,255,.22);
+    border-radius: 18px; box-shadow: 0 10px 30px rgba(0,0,0,.5); font: 13px -apple-system, system-ui, sans-serif; line-height: 1.35;
+    animation: hintIn .35s cubic-bezier(.34,1.56,.64,1); }
+  #hint.show { display: flex; }
+  @keyframes hintIn { from { opacity: 0; transform: translate(-50%, -12px); } }
+  #hint img { width: 44px; height: 44px; border-radius: 10px; flex: none; }
+  #hint .tx { flex: 1; min-width: 0; }
+  #hint b { display: block; font-size: 14px; }
+  #hint .sub { color: rgba(255,255,255,.65); font-size: 12px; }
+  #hint .steps { margin-top: 4px; color: #7fe7ff; font-size: 12px; }
+  #hint .steps svg { width: 14px; height: 14px; vertical-align: -2px; }
+  #hintInstall { display: none; flex: none; background: #34c759; color: #000; border: 0; border-radius: 12px; padding: 8px 12px; font: bold 13px system-ui, sans-serif; }
+  #hint.prompt #hintInstall { display: block; }
+  #hint.prompt .steps { display: none; }
+  #hintClose { flex: none; align-self: flex-start; background: none; border: 0; color: rgba(255,255,255,.7); font-size: 20px; line-height: 1; padding: 0 2px; }
+  #menu button.sep { border-top: 1px solid rgba(255,255,255,.15); margin-top: 4px; color: rgba(255,255,255,.75); }
+  #about { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.6); }
+  #about.open { display: flex; }
+  #about .card { width: min(380px, calc(100% - 32px)); box-sizing: border-box; padding: 18px; background: rgba(22,22,24,.97);
+    border: 1px solid rgba(255,255,255,.22); border-radius: 18px; font: 13px -apple-system, system-ui, sans-serif; line-height: 1.45; }
+  #about h2 { margin: 0 0 2px; font-size: 17px; }
+  #about .muted { color: rgba(255,255,255,.6); font-size: 12px; }
+  #about p { margin: 10px 0 14px; }
+  #about a { display: block; padding: 10px 0; color: #7fe7ff; text-decoration: none; border-top: 1px solid rgba(255,255,255,.1); }
+  #aboutClose { margin-top: 10px; width: 100%; padding: 10px; border: 0; border-radius: 12px; background: rgba(255,255,255,.12); color: #fff; font: inherit; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="cam" autoplay muted playsinline></video>
+  <canvas id="hud"></canvas>
+  <div id="status"></div>
+  <div id="hint" role="dialog" aria-labelledby="hintTitle">
+    <img src="icons/icon-192.png" alt="">
+    <div class="tx"><b id="hintTitle"></b><div class="sub" id="hintSub"></div><div class="steps" id="hintSteps"></div></div>
+    <button id="hintInstall"></button>
+    <button id="hintClose" aria-label="Close">×</button>
+  </div>
+  <button id="quality" class="btn hide">1080p
+30</button>
+  <div id="menu" role="menu"></div>
+  <div id="row">
+    <div id="zpill" class="pill hide">
+      <button id="zout" class="btn sq">−</button>
+      <div id="zlabel">1.0x</div>
+      <button id="zin" class="btn sq">+</button>
+    </div>
+    <div id="pill" class="pill">
+      <button id="rec" class="btn"></button>
+      <button id="stop" class="btn" disabled></button>
+      <button id="save" class="btn" disabled></button>
+      <button id="lang" class="btn sq"></button>
+    </div>
+  </div>
+  <button id="toggle">▾</button>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="about" role="dialog" aria-labelledby="aboutTitle">
+    <div class="card">
+      <h2 id="aboutTitle">TrafficAI</h2>
+      <div class="muted">Copyright (C) 2026 TrafficAI contributors</div>
+      <p id="aboutText"></p>
+      <a id="aboutSource" href="https://github.com/jeaxwdd/TrafficAI" target="_blank" rel="noopener"></a>
+      <a id="aboutLicenses" href="THIRD_PARTY_LICENSES.txt" target="_blank" rel="noopener"></a>
+      <a href="https://github.com/jeaxwdd/TrafficAI/blob/main/LICENSE" target="_blank" rel="noopener">GNU AGPL-3.0 (LICENSE)</a>
+      <a href="https://github.com/jeaxwdd/TrafficAI/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>
+      <button id="aboutClose"></button>
+    </div>
+  </div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

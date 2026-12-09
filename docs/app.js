@@ -19,6 +19,7 @@ const SAFARI = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' &
   (/Safari\//.test(UA) && !/Chrome|Chromium|Android|Edg\//.test(UA));
 /** Test: a video file instead of the camera (?src=sample.mp4), the counterpart of Android selftestvid. */
 const TEST_SRC = params.get('src');
+const MAX_REC_MS = 10 * 60 * 1000; // web recordings live in memory until they stop
 const DET_LONG = 448; // long side of the detection input (dynamic model, multiple of 32)
 const VEHICLE = new Set([2, 5, 7]);
 const DET_CLASSES = [0, 1, 2, 3, 5, 7, 9, 11, 15, 16, 17, 18, 19];
@@ -201,6 +202,8 @@ async function startCamera() {
   zoomRaw = track.getSettings().zoom || z?.min || 1;
   $('zpill').classList.toggle('hide', !(z && z.max > z.min));
   $('zlabel').textContent = `${zoomShown().toFixed(1)}x`;
+  // Start at the Camera app's "1x" (wide lens), not the ultra-wide 0.5x: less distortion, farther detection.
+  if (z && zoomShown() < 1) applyZoom(1);
   btn.quality.classList.remove('hide');
   updateQualityLabel();
   camReady = true;
@@ -609,7 +612,11 @@ function renderFrame(ts) {
   tracker.advance(dt);
   objTracker.advance(dt);
   drawOverlay();
-  if (recording) drawRecordFrame();
+  if (recording) {
+    drawRecordFrame();
+    // The recording is kept in memory until it stops; past this length Safari may kill the tab and lose it.
+    if (elapsed() > MAX_REC_MS) { stopRecording(); toast(t('toast_rec_limit')); }
+  }
   requestAnimationFrame(renderFrame);
 }
 
@@ -638,15 +645,28 @@ let recorder = null, recChunks = [], micStream = null, recStream = null, lastBlo
 
 function drawRecordFrame() {
   const W = recCanvas.width, H = recCanvas.height;
-  rctx.drawImage(video, 0, 0, W, H);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return;
+  // Cover-fit like the screen (object-fit: cover): the video follows the screen orientation
+  // even when the camera frames keep the other orientation (iPhone turned during/before recording).
+  const k = Math.max(W / vw, H / vh);
+  rctx.drawImage(video, (W - vw * k) / 2, (H - vh * k) / 2, vw * k, vh * k);
   if (!frameW) return;
   // The HUD should look like the on-screen proportions: density from the short side.
   const d = Math.min(W, H) / Math.max(1, Math.min(stage.clientWidth, stage.clientHeight));
-  const sx = W / frameW, sy = H / frameH;
+  const s = Math.max(W / frameW, H / frameH);
+  const ox = (W - frameW * s) / 2, oy = (H - frameH * s) / 2;
   hud.draw(rctx, W, H, d, {
     tracks: tracker.snapshot(), objects: objTracker.snapshot(), stats, recording: true, elapsedMs: elapsed(),
-    map: (r) => R.of(r.l * sx, r.t * sy, r.r * sx, r.b * sy),
+    map: (r) => R.of(ox + r.l * s, oy + r.t * s, ox + r.r * s, oy + r.b * s),
   });
+}
+
+/** Recording size: the camera's long x short side, oriented like the screen when recording starts. */
+function recordSize(vw, vh, landscape) {
+  const s = Math.min(1, 1920 / Math.max(vw, vh));
+  const L = Math.round((Math.max(vw, vh) * s) / 2) * 2, S = Math.round((Math.min(vw, vh) * s) / 2) * 2;
+  return landscape ? [L, S] : [S, L];
 }
 
 async function startRecording() {
@@ -655,10 +675,8 @@ async function startRecording() {
   try {
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !vh) throw new Error('video');
-    const s = Math.min(1, 1920 / Math.max(vw, vh));
-    recCanvas.width = Math.round((vw * s) / 2) * 2;
-    recCanvas.height = Math.round((vh * s) / 2) * 2;
-    rctx.drawImage(video, 0, 0, recCanvas.width, recCanvas.height);
+    [recCanvas.width, recCanvas.height] = recordSize(vw, vh, stage.clientWidth > stage.clientHeight);
+    drawRecordFrame();
     const fps = clamp(Math.round(track?.getSettings().frameRate || 30), 24, 60);
     recStream = recCanvas.captureStream(fps);
     try {
@@ -666,7 +684,8 @@ async function startRecording() {
       micStream.getAudioTracks().forEach((a) => recStream.addTrack(a));
     } catch { micStream = null; } // silent recording without microphone permission
     const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
-    const bits = clamp(recCanvas.width * recCanvas.height * fps * 0.12, 2e6, 16e6);
+    // ponytail: 6 Mbps cap + MAX_REC_MS keep the in-memory recording under ~500 MB; write chunks to IndexedDB if longer recordings are needed.
+    const bits = clamp(recCanvas.width * recCanvas.height * fps * 0.12, 2e6, 6e6);
     recorder = new MediaRecorder(recStream, { ...(mime && { mimeType: mime }), videoBitsPerSecond: bits, audioBitsPerSecond: 128000 });
     recChunks = [];
     const rec = recorder;
@@ -795,7 +814,7 @@ function showQualityMenu() {
 }
 
 // ---------- Events ----------
-btn.rec.onclick = () => startRecording();
+btn.rec.onclick = () => { keepAwake(); startRecording(); };
 btn.stop.onclick = () => stopRecording();
 btn.save.onclick = () => saveVideo();
 btn.quality.onclick = (e) => { e.stopPropagation(); showQualityMenu(); };
@@ -834,16 +853,34 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
 
 // Keep the screen on (Android FLAG_KEEP_SCREEN_ON).
 let wakeLock = null;
-async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+async function keepAwake() {
+  if (wakeLock && !wakeLock.released) return;
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+}
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     // When going to the background, the recording is finished cleanly (bound to SAVE).
     stopRecording();
-  } else {
-    keepAwake();
-    if (!TEST_SRC && camReady && (!track || track.readyState === 'ended')) startCamera().catch(() => {});
+    return;
   }
+  keepAwake();
+  if (TEST_SRC || !camReady) return;
+  if (!track || track.readyState === 'ended') { openCamera(); return; }
+  // iOS may leave the camera video paused, or the track muted, after coming back: resume or reopen.
+  video.play().catch(() => {});
+  if (track.muted) setTimeout(() => { if (track?.muted && !document.hidden) openCamera(); }, 1500);
+});
+
+// iPhone turned: if the camera frames keep the old orientation, reopen the camera once for the new one.
+let orientTimer = 0, orientFixed = null;
+addEventListener('resize', () => {
+  clearTimeout(orientTimer);
+  orientTimer = setTimeout(() => {
+    if (TEST_SRC || recording || !camReady || !video.videoWidth) return;
+    const land = stage.clientWidth > stage.clientHeight;
+    if (land !== video.videoWidth > video.videoHeight && orientFixed !== land) { orientFixed = land; openCamera(); }
+  }, 1200);
 });
 
 // ---------- Setup ----------
@@ -926,6 +963,13 @@ async function openCamera() {
   }
 }
 
+/** WebAssembly SIMD support (same probe as wasm-feature-detect). */
+function wasmSimd() {
+  try {
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+  } catch { return false; }
+}
+
 async function boot() {
   applyTexts();
   // Show unexpected errors on screen (no console on a phone; can be reported with a screenshot).
@@ -937,6 +981,8 @@ async function boot() {
     setStatus(t(window.isSecureContext ? 'status_nocam' : 'status_https'));
     return;
   }
+  // The ONNX Runtime build needs WebAssembly SIMD (iOS 16.4+); older iPhones get a clear message instead of a failed load.
+  if (!wasmSimd()) { setStatus(t('status_old_ios')); return; }
   setRecordingUi(false);
   setSaveReady(false);
   showInstallHint();
@@ -969,7 +1015,8 @@ async function boot() {
     }
   } catch (e) {
     console.error('model load', e);
-    setStatus(t('status_model_failed'));
+    // Usually a dropped connection: tap reloads and continues from what is already cached.
+    setStatus(`${t('status_model_failed')}\n${t('status_retry')}`, () => location.reload());
     toast(`${t('toast_model_failed')}: ${e.message}`);
     return;
   }

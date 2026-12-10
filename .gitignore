@@ -1,0 +1,30 @@
+# Signing key and passwords: NEVER commit (back them up separately).
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# Build / IDE / tool caches
+.gradle/
+.kotlin/
+build/
+app/build/
+.idea/
+*.iml
+.agent-cache/
+.codegpt/
+.playwright-mcp/
+graphify-out/
+
+# Large binaries: releases go to GitHub Releases, not git
+*.apk
+*.aab
+*.mp4
+*.jfif
+/*.png
+/*.jpg
+/*.data
+/sym_shape_infer_temp.onnx
+_removed/
+github_flat/
+github_upload/

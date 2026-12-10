@@ -161,8 +161,9 @@ function letterbox(src, sx, sy, sw, sh, L, rect, ctx) {
   ctx.fillStyle = 'rgb(114,114,114)';
   ctx.fillRect(0, 0, w, h);
   // The whole frame straight from the video: a big canvas-to-canvas downscale is slow in WebKit.
-  if (src === video) drawUpright(ctx, padX, padY, nw, nh);
-  else ctx.drawImage(src, sx, sy, sw, sh, padX, padY, nw, nh);
+  // Elsewhere the frame grab() already made is used (no second video read, the same frame for sure).
+  if (src === video && SAFARI) drawUpright(ctx, padX, padY, nw, nh);
+  else ctx.drawImage(src === video ? frameCanvas : src, sx, sy, sw, sh, padX, padY, nw, nh);
   return { buf: ctx.getImageData(0, 0, w, h).data.buffer, w, h, scale, padX, padY };
 }
 
@@ -322,9 +323,48 @@ function drawUpright(ctx, x, y, w, h) {
   ctx.restore();
 }
 
+/**
+ * Chrome: drawing the <video> into a canvas that is read back blocked the page ~100 ms per frame on a
+ * mid-range Android (6-7 fps, measured). There the camera frame goes to frame-worker.js as a VideoFrame
+ * and comes back as upright pixels. Safari (and browsers without VideoFrame) draw the video as before.
+ */
+let frameWorker = SAFARI || !('VideoFrame' in self) ? null : new Worker(new URL('./frame-worker.js', import.meta.url));
+const framePend = new Map();
+let frameReqId = 0;
+if (frameWorker) {
+  frameWorker.onmessage = ({ data }) => {
+    const p = framePend.get(data.id);
+    framePend.delete(data.id);
+    if (data.error) p?.rej(new Error(data.error)); else p?.res(data.buf);
+  };
+  // Worker failed to load or crashed: back to drawing the video, nothing waits forever.
+  frameWorker.onerror = (e) => {
+    console.warn('frame worker', e.message);
+    frameWorker = null;
+    for (const p of framePend.values()) p.rej(new Error('frame worker'));
+    framePend.clear();
+  };
+}
+
+/** Upright RGBA (w x h) of the current camera frame; box: 4x4 average per pixel. */
+async function framePixels(w, h, box = false) {
+  const frame = new VideoFrame(video);
+  const id = ++frameReqId;
+  return new Promise((res, rej) => {
+    framePend.set(id, { res, rej });
+    frameWorker.postMessage({ id, frame, w, h, rot: frameRot, box }, [frame]);
+  });
+}
+
+/** The camera frame upright into the whole w x h canvas. */
+async function drawCamera(ctx, w, h) {
+  if (!frameWorker) { drawUpright(ctx, 0, 0, w, h); return; }
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(await framePixels(w, h)), w, h), 0, 0);
+}
+
 // ---------- Detection loop ----------
 /** Analysis frame with a 720 short side from the preview (like Android grabPreview). */
-function grab() {
+async function grab() {
   if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return false;
   updateFrameRotation();
   const [vw, vh] = uprightSize();
@@ -333,7 +373,7 @@ function grab() {
   if (frameCanvas.width !== w || frameCanvas.height !== h) { frameCanvas.width = w; frameCanvas.height = h; }
   // Rotated: old boxes are in the old frame's coordinates and would sit in the wrong place.
   if (frameW && (w !== frameW || h !== frameH)) { tracker.clear(); objTracker.clear(); egoPrev = null; }
-  drawUpright(fctx, 0, 0, w, h);
+  try { await drawCamera(fctx, w, h); } catch { return false; } // frame not ready (camera switching)
   frameW = w; frameH = h;
   return true;
 }
@@ -341,7 +381,7 @@ function grab() {
 async function detectLoop() {
   for (;;) {
     const t0 = now();
-    if (document.hidden || !camReady || !vehicleDet || !grab()) { await sleep(100); continue; }
+    if (document.hidden || !camReady || !vehicleDet || !(await grab())) { await sleep(100); continue; }
     try {
       await runDetection(t0, tracker.cam());
     } catch (e) {
@@ -736,15 +776,24 @@ function updateYaw(dxFrame, dtMs) {
 /** Lane center (0..1): the point reached in 1.5 s is seen at half the heading change. */
 const laneCenter = () => (egoMoving ? clamp(0.5 - 0.75 * yawFlow, 0.3, 0.7) : 0.5);
 
+let shakeBusy = false;
 function sampleShake(ts) {
-  if (!frameW || !camReady || ts - lastShake < 28 || !video.videoWidth || video.readyState < 2) return;
+  if (shakeBusy || !frameW || !camReady || ts - lastShake < 28 || !video.videoWidth || video.readyState < 2) return;
   const dtMs = lastShake ? Math.min(200, ts - lastShake) : 0;
   lastShake = ts;
   const k = Math.max(frameW, frameH) / 128;
   const w = Math.round(frameW / k), h = Math.round(frameH / k);
   if (shakeCanvas.width !== w || shakeCanvas.height !== h) { shakeCanvas.width = w; shakeCanvas.height = h; shake.reset(); }
-  drawUpright(shakeCtx, 0, 0, w, h);
-  const [dx, dy] = shake.update(shakeCtx.getImageData(0, 0, w, h));
+  if (!frameWorker) { drawUpright(shakeCtx, 0, 0, w, h); applyShake(shakeCtx.getImageData(0, 0, w, h), k, dtMs); return; }
+  // Chrome: the pixels arrive a few ms later from frame-worker.js (see framePixels); applied then.
+  shakeBusy = true;
+  framePixels(w, h, true)
+    .then((buf) => { if (shakeCanvas.width === w && shakeCanvas.height === h) applyShake({ data: new Uint8Array(buf), width: w, height: h }, k, dtMs); }, () => {})
+    .finally(() => { shakeBusy = false; });
+}
+
+function applyShake(img, k, dtMs) {
+  const [dx, dy] = shake.update(img);
   updateYaw(dx * k, dtMs);
   if (dx || dy) { tracker.shift(dx * k, dy * k); objTracker.shift(dx * k, dy * k); }
 }

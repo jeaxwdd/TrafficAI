@@ -1,13 +1,13 @@
 // Offline support + cross-origin isolation (COOP/COEP): GitHub Pages cannot add
 // headers, so they are added here; multithreaded WASM needs them.
 // Bump the SHELL version when code changes; models/libraries stay in a separate cache.
-const SHELL = 'shell-v27';
+const SHELL = 'shell-v29';
 // Safari/iOS: no isolation (multithreaded WASM can crash the tab on iOS), same rule as app.js.
 const UA = self.navigator.userAgent;
 const SAFARI = /iP(hone|ad|od)/.test(UA) || (/Safari\//.test(UA) && !/Chrome|Chromium|Android|Edg\//.test(UA));
 const ASSETS = 'assets-v1';
 const SHELL_FILES = ['./', './index.html', './app.js', './tracker.js', './hud.js', './plate.js', './i18n.js', './i18n-more.js', './country.js', './platelog.js', './countries.json',
-  './detector-worker.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png', './THIRD_PARTY_LICENSES.txt',
+  './detector-worker.js', './frame-worker.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png', './THIRD_PARTY_LICENSES.txt',
   './fonts/ChakraPetch-SemiBold.ttf', './fonts/ChakraPetch-Bold.ttf'];
 
 self.addEventListener('install', (e) => {

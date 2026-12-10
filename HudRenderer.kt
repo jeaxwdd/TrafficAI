@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Path
 import android.graphics.Typeface
 import com.trafficai.lpr.R
 import com.trafficai.lpr.track.Track
@@ -56,6 +57,18 @@ class HudRenderer(context: Context) {
     private val txtBold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
+
+    private val labelSemi = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = runCatching { Typeface.createFromAsset(context.assets, "fonts/ChakraPetch-SemiBold.ttf") }.getOrDefault(Typeface.MONOSPACE)
+    }
+    private val labelBold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = runCatching { Typeface.createFromAsset(context.assets, "fonts/ChakraPetch-Bold.ttf") }.getOrDefault(Typeface.DEFAULT_BOLD)
+    }
+    private val tag = Path()
+    private val cyan = 0xFF40F0FF.toInt()
+    private val amber = 0xFFFFB628.toInt()
+    private val idCol = 0xDB40F0FF.toInt()
+    private val distCol = 0xDBB4DCE6.toInt()
 
     private val white = Color.WHITE
     private val dim = 0xB3FFFFFF.toInt()
@@ -217,49 +230,73 @@ class HudRenderer(context: Context) {
         // Vehicle: white corners only (clean in crowds); red when approaching.
         corners(canvas, b, minOf(b.width(), b.height()) * 0.20f, if (t.danger) red else white, 2f * d)
 
-        // The label is INSIDE the box, top left, one line without a background: with vehicles
-        // side by side it is always clear which text belongs to which box.
-        val parts = listOfNotNull(
-            res.getString(R.string.hud_veh, t.id),
-            t.plate,
-            if (t.distanceM > 0.5f) res.getString(R.string.hud_distance, t.distanceM.toInt()) else null
-        )
-        txt.textSize = Framing.labelTextSize(b.width(), d) * 0.85f
+        // The label is INSIDE the box, top left, without a background (with vehicles side by side it is
+        // always clear which text belongs to which box): #id (cyan), plate (white, glowing), distance.
+        val s = Framing.labelTextSize(b.width(), d) * 0.98f
+        val small = s * 0.82f
+        val gap = s * 0.55f
         val pad = 4f * d
-        var label = parts.joinToString("  ")
-        if (txt.measureText(label) > b.width() - pad * 2) label = parts.take(2).joinToString("  ")
-        if (txt.measureText(label) > b.width() - pad * 2) label = parts[0]
-        val tw = txt.measureText(label)
-        if (tw > b.width() - pad * 2 || b.height() < txt.textSize * 2.5f) return
+        val parts = ArrayList<Triple<String, Float, Int>>(3) // text, size, color
+        parts.add(Triple(res.getString(R.string.hud_veh, t.id), small, idCol))
+        t.plate?.let { parts.add(Triple(it, s, white)) }
+        if (t.distanceM > 0.5f) parts.add(Triple(res.getString(R.string.hud_distance, t.distanceM.toInt()), small, distCol))
+        fun width(): Float = parts.sumOf { (txt, px, _) -> labelPaint(px, txt == t.plate).measureText(txt).toDouble() }.toFloat() + gap * (parts.size - 1)
+        while (parts.size > 1 && width() > b.width() - pad * 2) parts.removeAt(parts.size - 1)
+        val tw = width()
+        if (tw > b.width() - pad * 2 || b.height() < s * 2.5f) return
         val lx = b.left + pad
-        val ly = b.top + pad + txt.textSize
-        val r = RectF(lx, ly - txt.textSize, lx + tw, ly + 2f * d)
+        val ly = b.top + pad + s
+        val r = RectF(lx, ly - s, lx + tw, ly + 2f * d)
         if (placedLabels.any { RectF.intersects(it, r) }) return
         placedLabels.add(r)
-        shadowOn()
-        txt.color = 0xE6FFFFFF.toInt()
-        canvas.drawText(label, lx, ly, txt)
-        // 2nd line, small and faint: moving (filled dot) / stopped (empty dot).
-        val fs2 = txt.textSize * 0.78f
-        if (b.height() > txt.textSize * 4.2f) {
-            val sy = ly + fs2 * 1.35f
-            val dotR = fs2 * 0.26f
-            val dx = lx + dotR
-            val dy = sy - fs2 * 0.33f
-            if (t.moving) { fill.color = 0xCCFFFFFF.toInt(); canvas.drawCircle(dx, dy, dotR, fill) }
-            else { stroke.color = 0xCCFFFFFF.toInt(); stroke.strokeWidth = 1f * d; canvas.drawCircle(dx, dy, dotR, stroke) }
-            val size = txt.textSize
-            txt.textSize = fs2
-            txt.color = 0xB3FFFFFF.toInt()
+        var x = lx
+        for ((txt, px, col) in parts) {
+            val plate = txt == t.plate
+            val p = labelPaint(px, plate)
+            p.color = col
+            if (plate) p.setShadowLayer(6f * d, 0f, 0f, 0x9940F0FF.toInt()) else p.setShadowLayer(3f * d, 0f, 0f, 0xB3000000.toInt())
+            canvas.drawText(txt, x, ly, p)
+            x += p.measureText(txt) + gap
+        }
+        // 2nd line: MOVING (cyan) / STOPPED (amber) tag with a clipped corner; none until the track has enough history.
+        if (t.motionKnown && b.height() > s * 4.2f) {
+            val ts = s * 0.78f
+            val col = if (t.moving) cyan else amber
             var state = res.getString(if (t.moving) R.string.hud_moving else R.string.hud_stopped)
             // GPS: its own speed, rounded to 5 km/h (the distance estimate is only ~±25%).
             if (t.moving && !t.speedMs.isNaN()) state += "  ~" + Math.round(speedText(t.speedMs * 3.6f) / 5f) * 5 + " " + unit()
-            canvas.drawText(state, dx + dotR * 2.2f, sy, txt)
-            txt.textSize = size
-            r.bottom = sy + 2f * d
+            val p = labelPaint(ts, false)
+            val y = ly + ts * 0.45f
+            val th = ts * 1.35f
+            val tp = ts * 0.45f
+            val dot = ts * 0.3f
+            val cut = ts * 0.35f
+            val tw2 = tp + dot * 2 + ts * 0.4f + p.measureText(state) + tp
+            tag.reset()
+            tag.moveTo(lx + cut, y); tag.lineTo(lx + tw2, y); tag.lineTo(lx + tw2, y + th - cut)
+            tag.lineTo(lx + tw2 - cut, y + th); tag.lineTo(lx, y + th); tag.lineTo(lx, y + cut); tag.close()
+            fill.color = 0x99060C12.toInt()
+            canvas.drawPath(tag, fill)
+            stroke.color = col
+            stroke.strokeWidth = maxOf(1f, ts * 0.08f)
+            stroke.setShadowLayer(5f * d, 0f, 0f, col)
+            canvas.drawPath(tag, stroke)
+            stroke.clearShadowLayer()
+            val dx = lx + tp + dot
+            val dy = y + th / 2
+            fill.color = col
+            fill.setShadowLayer(4f * d, 0f, 0f, col)
+            canvas.drawCircle(dx, dy, dot, fill)
+            fill.clearShadowLayer()
+            p.color = col
+            p.setShadowLayer(2f * d, 0f, 0f, col)
+            canvas.drawText(state, dx + dot + ts * 0.4f, dy - (p.ascent() + p.descent()) / 2, p)
+            r.bottom = y + th
         }
-        shadowOff()
     }
+
+    /** Label paints (Chakra Petch from assets/fonts, same look as the web HUD). */
+    private fun labelPaint(size: Float, bold: Boolean): Paint = (if (bold) labelBold else labelSemi).apply { textSize = size }
 
     private fun corners(canvas: Canvas, b: RectF, len: Float, color: Int, width: Float) {
         stroke.color = color

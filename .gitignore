@@ -23,6 +23,13 @@ graphify-out/
 *.jfif
 /*.png
 /*.jpg
+# README images (kept)
+!/icon.png
+!/gallery.jpg
+!/selftest.jpg
+!/stop_sign.jpg
+!/real_drive_1.jpg
+!/real_drive_2.jpg
 /*.data
 /sym_shape_infer_temp.onnx
 _removed/

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="250" viewBox="0 0 1200 250">
+  <rect width="1200" height="250" rx="18" fill="#0d141b"/>
+  <g font-family="'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <!-- 1 vehicle -->
+    <g transform="translate(100 0)">
+      <g stroke="#ffffff" stroke-width="3" fill="none">
+        <path d="M-55 70 V50 H-35"/><path d="M35 50 H55 V70"/><path d="M-55 130 V150 H-35"/><path d="M35 150 H55 V130"/>
+      </g>
+      <text x="-48" y="72" font-family="Consolas, monospace" font-size="12" fill="#fff" text-anchor="start">#042 ~9m</text>
+      <circle cx="-44" cy="84" r="3" fill="#fff"/><text x="-37" y="88" font-family="Consolas, monospace" font-size="10" fill="#fff" fill-opacity="0.7" text-anchor="start">MOVING</text>
+      <text y="190" font-size="18" font-weight="700" fill="#fff">Vehicle</text>
+      <text y="214" font-size="13" fill="#8fa0b1">id · plate · distance</text>
+    </g>
+    <!-- 2 pedestrian -->
+    <g transform="translate(300 0)">
+      <g stroke="#ffffff" stroke-width="2" fill="none">
+        <path d="M-22 62 V52 H-12"/><path d="M12 52 H22 V62"/><path d="M-22 140 V150 H-12"/><path d="M12 150 H22 V140"/>
+      </g>
+      <path d="M-7 34 H7 L0 45 Z" fill="#fff"/>
+      <text y="190" font-size="18" font-weight="700" fill="#fff">Pedestrian</text>
+      <text y="214" font-size="13" fill="#8fa0b1">red when in your lane</text>
+    </g>
+    <!-- 3 motorcycle -->
+    <g transform="translate(500 0)">
+      <g stroke="#ffffff" stroke-width="2" stroke-opacity="0.85" fill="none">
+        <path d="M-35 66 V50 H-19"/><path d="M19 50 H35 V66"/><path d="M-35 134 V150 H-19"/><path d="M19 150 H35 V134"/>
+      </g>
+      <rect x="-18" y="148" width="36" height="4" fill="#ff3b3b"/>
+      <text y="190" font-size="18" font-weight="700" fill="#fff">Motorcycle</text>
+      <text y="214" font-size="13" fill="#8fa0b1">rider in the same box</text>
+    </g>
+    <!-- 4 traffic light -->
+    <g transform="translate(700 0)">
+      <rect x="-16" y="55" width="32" height="90" rx="6" fill="none" stroke="#fff" stroke-width="2"/>
+      <circle cx="0" cy="75" r="8" fill="#3a2020"/><circle cx="0" cy="100" r="8" fill="#3a3520"/><circle cx="0" cy="125" r="9" fill="#2bd96b"/>
+      <text y="190" font-size="18" font-weight="700" fill="#fff">Traffic light</text>
+      <text y="214" font-size="13" fill="#8fa0b1">only when a lamp is lit</text>
+    </g>
+    <!-- 5 stop -->
+    <g transform="translate(900 100)">
+      <polygon points="-19,-46 19,-46 46,-19 46,19 19,46 -19,46 -46,19 -46,-19" fill="none" stroke="#ff3b3b" stroke-width="3"/>
+      <text y="90" font-size="18" font-weight="700" fill="#fff">STOP sign</text>
+      <text y="114" font-size="13" fill="#8fa0b1">color-verified</text>
+    </g>
+    <!-- 6 animal -->
+    <g transform="translate(1100 0)">
+      <ellipse cx="0" cy="100" rx="58" ry="42" fill="none" stroke="#fff" stroke-width="2.4"/>
+      <text y="190" font-size="18" font-weight="700" fill="#fff">Animal</text>
+      <text y="214" font-size="13" fill="#8fa0b1">warning on the road</text>
+    </g>
+  </g>
+</svg>

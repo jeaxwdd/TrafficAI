@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300" viewBox="0 0 900 300">
+  <rect width="900" height="300" rx="18" fill="#0d141b"/>
+  <g font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="40" y="48" font-size="22" font-weight="700" fill="#fff">Model input: padded square vs aspect-aware</text>
+    <text x="40" y="74" font-size="14" fill="#8fa0b1">Same test frames, same INT8 YOLOv8n, same phone-speed budget (~60 ms)</text>
+
+    <text x="40" y="128" font-size="15" fill="#c9d3dd">Small / distant objects</text>
+    <rect x="260" y="110" width="190" height="24" rx="4" fill="#3a4654"/>
+    <text x="458" y="128" font-size="14" fill="#c9d3dd">7   ·  320×320</text>
+    <rect x="260" y="140" width="435" height="24" rx="4" fill="#ff3b3b"/>
+    <text x="703" y="158" font-size="14" font-weight="700" fill="#fff">16  ·  256×448  (2.3×)</text>
+
+    <text x="40" y="214" font-size="15" fill="#c9d3dd">All detections</text>
+    <rect x="260" y="196" width="400" height="24" rx="4" fill="#3a4654"/>
+    <text x="668" y="214" font-size="14" fill="#c9d3dd">282</text>
+    <rect x="260" y="226" width="468" height="24" rx="4" fill="#ff3b3b"/>
+    <text x="736" y="244" font-size="14" font-weight="700" fill="#fff">330  (+17%)</text>
+
+    <rect x="560" y="22" width="14" height="14" fill="#3a4654"/><text x="580" y="34" font-size="13" fill="#c9d3dd">320×320</text>
+    <rect x="660" y="22" width="14" height="14" fill="#ff3b3b"/><text x="680" y="34" font-size="13" fill="#c9d3dd">256×448 (TrafficAI)</text>
+  </g>
+</svg>

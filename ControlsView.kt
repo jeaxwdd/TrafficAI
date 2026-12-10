@@ -34,6 +34,7 @@ class ControlsView @JvmOverloads constructor(
     var onQuality: ((View) -> Unit)? = null
     var onGps: (() -> Unit)? = null
     var onCountry: (() -> Unit)? = null
+    var onPlates: (() -> Unit)? = null
     var onHiddenChanged: ((Boolean) -> Unit)? = null
 
     private val d = resources.displayMetrics.density
@@ -45,10 +46,11 @@ class ControlsView @JvmOverloads constructor(
     private val btnSave = button(context.getString(R.string.btn_save), 0xFF34C759.toInt())
     private val btnZoomOut = button("\u2212", 0xFFFFFFFF.toInt())
     private val btnZoomIn = button("+", 0xFFFFFFFF.toInt())
-    private val btnLang = button(context.getString(R.string.btn_lang), 0xFF7FE7FF.toInt())
+    private val btnLang = button(com.trafficai.lpr.util.LocaleHelper.current(context).uppercase(java.util.Locale.ROOT), 0xFF7FE7FF.toInt())
     private val btnQuality = button("1080p\n30", 0xE6FFFFFF.toInt()).apply { fit(8f, 2) }
     private val btnGps = button(context.getString(R.string.btn_gps), 0xE6FFFFFF.toInt())
     private val btnCountry = button("--", 0xE6FFFFFF.toInt())
+    private val btnPlates = button(context.getString(R.string.btn_plates), 0xE6FFFFFF.toInt()).apply { fit(8f) }
     private val zoomLabel = TextView(context)
     private val toggle = TextView(context)
 
@@ -74,6 +76,8 @@ class ControlsView @JvmOverloads constructor(
         btnQuality.contentDescription = context.getString(R.string.a11y_quality)
         btnGps.setOnClickListener { if (!hidden) onGps?.invoke() }
         btnCountry.setOnClickListener { if (!hidden) onCountry?.invoke() }
+        btnPlates.setOnClickListener { if (!hidden) onPlates?.invoke() }
+        btnPlates.contentDescription = context.getString(R.string.a11y_plates)
         btnRec.contentDescription = context.getString(R.string.a11y_record_start)
         btnStop.contentDescription = context.getString(R.string.a11y_record_stop)
         btnSave.contentDescription = context.getString(R.string.a11y_save_video)
@@ -156,6 +160,14 @@ class ControlsView @JvmOverloads constructor(
         cLp.topMargin = dp(74)
         cLp.marginEnd = dp(122)
         addView(btnCountry, cLp)
+
+        // Saved plates (time, photo, where they are kept): left of the country button.
+        btnPlates.background = rounded(0xB30A0A0A.toInt(), dp(12).toFloat(), 0x55FFFFFF)
+        val pLp = LayoutParams(dp(50), dp(38))
+        pLp.gravity = Gravity.TOP or Gravity.END
+        pLp.topMargin = dp(74)
+        pLp.marginEnd = dp(178)
+        addView(btnPlates, pLp)
 
         setRecording(false)
         setSaveReady(false)

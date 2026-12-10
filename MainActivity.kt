@@ -514,6 +514,85 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Saved plates, newest first: photo, plate, time (and the recording time if one was running), with where they
+     * are kept on top. Read on a background thread; photos as small thumbnails (little memory).
+     */
+    private fun showPlates() {
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        Thread {
+            val rows = runCatching { PlateLogger.recent(this) }.getOrDefault(emptyList())
+            val thumbs = rows.take(60).map { PlateLogger.thumbnail(this, it.photo, dp(64), dp(40)) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) { thumbs.forEach { it?.recycle() }; return@runOnUiThread }
+                val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                val where = TextView(this).apply {
+                    text = getString(R.string.plates_where, rows.size)
+                    setTextColor(0x99FFFFFF.toInt()); textSize = 12f
+                    setPadding(0, 0, 0, dp(8))
+                }
+                list.addView(where)
+                if (rows.isEmpty()) list.addView(TextView(this).apply {
+                    text = getString(R.string.plates_empty); setTextColor(0x80FFFFFF.toInt()); textSize = 13f
+                    setPadding(0, dp(16), 0, dp(16))
+                })
+                rows.forEachIndexed { i, r ->
+                    val row = android.widget.LinearLayout(this).apply {
+                        orientation = android.widget.LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(6), 0, dp(6))
+                    }
+                    row.addView(android.widget.ImageView(this).apply {
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(0xFF2A2A2C.toInt())
+                        thumbs.getOrNull(i)?.let { setImageBitmap(it) }
+                    }, android.widget.LinearLayout.LayoutParams(dp(64), dp(40)).also { it.marginEnd = dp(12) })
+                    val tx = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                    tx.addView(TextView(this).apply {
+                        text = r.plate; setTextColor(0xFFFFFFFF.toInt()); textSize = 17f
+                        typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+                    })
+                    // "2026-12-10 18:53:31" -> "10.12 18:53:31"
+                    val t = r.time.split(' ', '-').let { if (it.size == 4) "${it[2]}.${it[1]} ${it[3]}" else r.time }
+                    tx.addView(TextView(this).apply {
+                        text = if (r.offset.isEmpty()) t else "$t · ${getString(R.string.plates_rec, r.offset)}"
+                        setTextColor(0x99FFFFFF.toInt()); textSize = 12f
+                    })
+                    row.addView(tx)
+                    list.addView(row)
+                }
+                val scroll = android.widget.ScrollView(this).apply {
+                    setPadding(dp(20), dp(8), dp(20), 0)
+                    addView(list)
+                }
+                android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(R.string.plates_title)
+                    .setView(scroll)
+                    .setPositiveButton(R.string.about_close, null)
+                    // The thumbnails are only needed while the list is open.
+                    .setOnDismissListener { thumbs.forEach { it?.recycle() } }
+                    .show()
+            }
+        }.start()
+    }
+
+    /** Language button: the app languages by their own names; picking one rebuilds the screen. */
+    private fun showLanguagePicker() {
+        val codes = LocaleHelper.LANGS.keys.toList()
+        val cur = codes.indexOf(LocaleHelper.current(this))
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.lang_title)
+            .setSingleChoiceItems(LocaleHelper.LANGS.values.toTypedArray(), cur) { d, i ->
+                d.dismiss()
+                if (i == cur || recording || isFinishing || isDestroyed) return@setSingleChoiceItems
+                langSwitchAt = SystemClock.elapsedRealtime()
+                LocaleHelper.set(this, codes[i])
+                runCatching { recreate() }
+            }
+            .show()
+    }
+
     /** Country button: the location's country (automatic) or any country by hand, for this run of the app. */
     private fun showCountryPicker() {
         val loc = resources.configuration.locales[0]
@@ -773,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         controls.onQuality = { v -> showQualityMenu(v) }
         controls.onGps = { toggleGps() }
         controls.onCountry = { showCountryPicker() }
+        controls.onPlates = { showPlates() }
         controls.onZoomOut = { applyZoom(zoomRatio - 0.5f) }
         controls.onZoomIn = { applyZoom(zoomRatio + 0.5f) }
         controls.onLang = lang@{
@@ -780,9 +860,7 @@ class MainActivity : AppCompatActivity() {
             val now = SystemClock.elapsedRealtime()
             // Changing the language while recording would rebuild the activity and cut the recording.
             if (isFinishing || isDestroyed || recording || now - langSwitchAt < 800L) return@lang
-            langSwitchAt = now
-            LocaleHelper.toggle(this)
-            runCatching { recreate() }
+            showLanguagePicker()
         }
         controls.onHiddenChanged = { hidden ->
             overlayView.controlsHidden = hidden
@@ -1008,6 +1086,8 @@ class MainActivity : AppCompatActivity() {
                 cameraProvider = provider
                 val ch = backCameraCharacteristics()
                 focalRatio = focalRatioOf(ch)
+                // Test: --ei testfps 30|60 stores the fps as if picked in the menu.
+                intent?.getIntExtra("testfps", 0)?.takeIf { it > 0 }?.let { prefs.edit().putInt("fps", it).apply() }
                 val all = fpsCandidates(ch)
                 fpsChoices = all.filterNotNull()
                 val candidates = orderByPreference(all)
@@ -1268,6 +1348,7 @@ class MainActivity : AppCompatActivity() {
     private var egoRow = IntArray(0)
     private var egoPrev: FloatArray? = null
     private var egoEma = 0f
+    private var egoSeeded = false
     @Volatile private var egoMoving = false
 
     private fun updateEgoMotion(bmp: Bitmap, dets: List<Detection>, objs: List<Detection>) {
@@ -1301,7 +1382,8 @@ class MainActivity : AppCompatActivity() {
             sum += kotlin.math.abs(cur[i] - prev[i]); n++
         }
         if (n < 60) return
-        egoEma = egoEma * 0.85f + (sum / n) * 0.15f
+        egoEma = if (egoSeeded) egoEma * 0.85f + (sum / n) * 0.15f else sum / n // first value seeds it: no 3 s warm-up
+        egoSeeded = true
         imgEgo = if (imgEgo) egoEma > EGO_OFF else egoEma > EGO_ON
         egoMoving = imgEgo
         tracker.egoMoving = egoMoving
@@ -1381,6 +1463,7 @@ class MainActivity : AppCompatActivity() {
         tracker.egoSpeed = ego
         tracker.focalPx = focal * zoomRatio.coerceAtLeast(1f)
         tracker.frameCx = bmp.width / 2f
+        tracker.frameH = bmp.height.toFloat()
         val tracks = tracker.update(dets, frameTime, cam)
         val others = objTracker.update(objs, frameTime, cam)
         var pedWarn = false
@@ -1448,8 +1531,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         for (t in tracks) {
-            val d = distanceMeters(t.state.width(), t.state.height(), focal, zoomRatio, t.classId)
+            val cutV = t.state.top <= 0.015f * bmp.height || t.state.bottom >= 0.985f * bmp.height // same margin as the tracker's cut()
+            val d = distanceMeters(t.state.width(), t.state.height(), focal, zoomRatio, t.classId, cutV)
             t.distanceM = if (t.distanceM <= 0.5f) d else t.distanceM * 0.8f + d * 0.2f
+            if (!cutV) t.distK = d * t.state.height() // distance x height: lag-free distance for MOVING / STOPPED
         }
         // Following distance: the nearest vehicle in our lane (sideways offset in metres, so a car in the
         // next lane far ahead does not count), time gap under 2 s for 2 s in a row.
@@ -1657,12 +1742,17 @@ class MainActivity : AppCompatActivity() {
      * Distance: focalPx * realWidth / boxWidth. For a vehicle seen from the side
      * the box is its length (~4.4 m), from front/back its width (~1.8 m).
      */
-    private fun distanceMeters(boxW: Float, boxH: Float, focalPx: Float, zoom: Float, classId: Int = 2): Float {
-        if (boxW <= 4f || focalPx <= 0f) return 0f
-        val ar = boxW / boxH.coerceAtLeast(1f)
-        // Bus / truck from behind ~2.5 m wide (with 1.8 m they read 30% too close; the GPS rule needs the distance).
-        val realWidth = if (ar > 2.2f) 4.4f else if (classId == 5 || classId == 7) 2.5f else 1.8f
-        return (focalPx * zoom.coerceAtLeast(1f) * realWidth / boxW).coerceIn(0f, 250f)
+    /**
+     * Distance from the box height: a car is ~1.5 m tall from any side, while its width is 1.8 m from behind and
+     * 4.5 m from the side. A box cut at the top / bottom edge ([cutV]) falls back to the width.
+     */
+    private fun distanceMeters(boxW: Float, boxH: Float, focalPx: Float, zoom: Float, classId: Int = 2, cutV: Boolean = false): Float {
+        if (boxW <= 4f || boxH <= 4f || focalPx <= 0f) return 0f
+        val big = classId == 5 || classId == 7 // bus / truck
+        val f = focalPx * zoom.coerceAtLeast(1f)
+        if (!cutV) return (f * (if (big) 3.0f else 1.5f) / boxH).coerceIn(0f, 250f)
+        val realWidth = if (boxW / boxH > 2.2f) 4.4f else if (big) 2.5f else 1.8f
+        return (f * realWidth / boxW).coerceIn(0f, 250f)
     }
 
     private fun clamp(b: RectF, w: Int, h: Int): Rect? {
@@ -1732,11 +1822,18 @@ class MainActivity : AppCompatActivity() {
                 "${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)}x" +
                     "${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)} " +
                     "audio=${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)} " +
-                    "br=${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)}"
+                    "br=${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)} " +
+                    // Real recorded rate: frame count / duration (should match the fps picked in the menu).
+                    "fps=${if (Build.VERSION.SDK_INT >= 28) runCatching {
+                        m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toFloat() * 1000f /
+                            m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toFloat()
+                    }.getOrNull()?.let { "%.1f".format(it) } else "?"} bound=$boundFps"
             } finally { m.release() }
         }.getOrDefault("?")
         Log.d(TAG, "record done err=${e.error} ${e.recordingStats.recordedDurationNanos / 1_000_000}ms ${f.length()}B $info")
         if (recording) { recording = false; controls.setRecording(false) }
+        // Test: the rectest file is copied where adb can pull it (Android/data/<pkg>/files/rectest.mp4).
+        if (intent?.getBooleanExtra("rectest", false) == true) runCatching { f.copyTo(File(getExternalFilesDir(null), "rectest.mp4"), true) }
         if (f.exists() && f.length() > 1024) {
             // Do not let unsaved previous recordings pile up in the cache.
             lastFile?.takeIf { it != f }?.delete()

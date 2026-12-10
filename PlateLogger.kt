@@ -120,6 +120,39 @@ class PlateLogger(private val context: Context) {
             }
         }
 
+        /** One saved plate: time (as written), plate, video offset ("" if not recording), photo file name ("" if none). */
+        class Row(val time: String, val plate: String, val offset: String, val photo: String)
+
+        /** Saved plates of the last [KEEP_MS], newest first (at most [limit]). */
+        fun recent(context: Context, limit: Int = 200, nowMs: Long = System.currentTimeMillis()): List<Row> = synchronized(CSV_LOCK) {
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) findCsv(context) else null
+            val text = when {
+                uri != null -> context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> legacyCsv().takeIf { it.exists() }?.readText()
+                else -> null
+            } ?: return emptyList()
+            val rows = text.removePrefix(BOM).lines().drop(1).filter { it.isNotBlank() }
+            keepRecent(rows, nowMs - KEEP_MS).asReversed().take(limit).map {
+                val c = it.split(';')
+                Row(c[0], c.getOrElse(1) { "" }, c.getOrElse(2) { "" }, c.getOrElse(3) { "" })
+            }
+        }
+
+        /** A small thumbnail of a saved plate photo (by file name), or null. */
+        fun thumbnail(context: Context, photo: String, w: Int, h: Int): Bitmap? = runCatching {
+            if (photo.isEmpty()) return null
+            val files = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val id = context.contentResolver.query(files, arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media.DISPLAY_NAME}=?", arrayOf(photo), null
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null } ?: return null
+            val uri = android.content.ContentUris.withAppendedId(files, id)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) context.contentResolver.loadThumbnail(uri, android.util.Size(w, h), null)
+            else context.contentResolver.openInputStream(uri)?.use {
+                // Decoded at a fraction of the size: a list of photos must not take much memory.
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })
+            }
+        }.getOrNull()
+
         /** Deletes plate photos and CSV lines older than [KEEP_MS]. */
         fun prune(context: Context, nowMs: Long = System.currentTimeMillis()) {
             val cutoff = nowMs - KEEP_MS

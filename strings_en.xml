@@ -23,7 +23,6 @@
     <string name="btn_rec">REC</string>
     <string name="btn_stop">STOP</string>
     <string name="btn_save">SAVE</string>
-    <string name="btn_lang">TR</string>
     <string name="a11y_controls">Camera controls</string>
     <string name="a11y_record_start">Start video recording</string>
     <string name="a11y_record_stop">Stop video recording</string>
@@ -98,4 +97,11 @@
     <string name="country_note">The country is picked automatically from your location. To read another country\'s plates, pick it here. When the app opens again it follows the location again. The list has the countries whose plates the app can read: Turkey and 42 European countries.</string>
     <string name="country_auto">Automatic (location): %1$s</string>
     <string name="toast_country">Plate country: %1$s</string>
+    <string name="btn_plates">PLATES</string>
+    <string name="a11y_plates">Saved plates</string>
+    <string name="plates_title">Saved plates</string>
+    <string name="plates_where">%1$d plates · Saved in: Documents/TrafficAI/plakalar.csv, photos: Pictures/TrafficAI/Plakalar. Only on this phone, deleted within 24 hours.</string>
+    <string name="plates_empty">No saved plates yet. A plate is added here once it is read the same way at least twice.</string>
+    <string name="plates_rec">rec %1$s</string>
+    <string name="lang_title">Language</string>
 </resources>

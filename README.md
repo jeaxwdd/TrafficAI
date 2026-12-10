@@ -33,9 +33,6 @@ Open the [web app][web] in **Safari** → allow the camera → **Share → Add t
 
 <br>
 
-🌍 **English** · [Türkçe](#-türkçe) · [中文](#-中文) · [हिन्दी](#-हिन्दी) · [Español](#-español) · [Français](#-français) · [العربية](#-العربية) · [Português](#-português) · [Русский](#-русский) · [Deutsch](#-deutsch) · [日本語](#-日本語)
-
-<br>
 
 <img src="city.gif" width="760" alt="TrafficAI detecting cars, plates, traffic lights, pedestrians and a scooter in city traffic">
 
@@ -68,7 +65,6 @@ Open the [web app][web] in **Safari** → allow the camera → **Share → Add t
 - [Performance](#-performance)
 - [Install](#-install) · [Usage](#️-usage) · [Files](#-files) · [Build](#️-build-from-source)
 - [FAQ](#-faq) · [Privacy](#-privacy) · [Limitations](#-limitations) · [Disclaimer](#️-disclaimer) · [Roadmap](#️-roadmap) · [License](#-license)
-- [Other languages](#-other-languages)
 
 </details>
 
@@ -93,13 +89,13 @@ Most "dashcam AI" projects need a laptop GPU or send video to the cloud. **Traff
 </td>
 <td width="50%" valign="top">
 
-🚗 **Ego-motion aware.** Tap **GPS** to show your speed on the HUD (and in the video). With GPS on, each car's own speed is worked out from yours, so MOVING / STOPPED is right while you drive too (see [Limitations](#-limitations)).
+🚗 **Ego-motion aware.** Tap **GPS** to show your speed on the HUD (and in the video). With GPS on, each car's own speed is worked out from yours, so MOVING / STOPPED is right while you drive too. Without GPS your speed is estimated from how fast parked cars close in. A label is shown only when the measurement is clear (never a guess) and changes only after the new state holds for 1 s, so it does not flicker (see [Limitations](#-limitations)).
 
 🏍️ **Rider-aware.** A rider and the motorcycle share one box, and the rider is never flagged as a pedestrian.
 
-🎥 **Pro recording.** 1080p / 720p / 480p × 30 / 60 FPS (whatever the camera supports), with audio. The HUD is drawn on the GPU into the video.
+🎥 **Pro recording.** 1080p / 720p / 480p × 30 / 60 FPS (whatever the camera supports), with audio. The HUD is drawn on the GPU into the video. The video is recorded at the FPS you pick (30 or 60), on Android and iPhone. On screen the boxes always move at the display rate (60 Hz or more).
 
-🌐 **Bilingual UI.** English and Turkish, one tap to switch.
+🌐 **17 languages.** English, Turkish, Spanish, Chinese, Hindi, Arabic, French, German, Italian, Portuguese, Russian, Polish, Dutch, Ukrainian, Romanian, Greek and Swedish. The app starts in the language of the country you are in; tap the language button to pick another from a short list.
 
 </td>
 </tr>
@@ -137,7 +133,7 @@ Most "dashcam AI" projects need a laptop GPU or send video to the cloud. **Traff
 
 | Object | On-screen marker | Smart logic |
 |---|---|---|
-| 🚗 Car / bus / truck | White corner brackets + `#id plate ~distance` | Plate shown only after ≥2 consistent reads; MOVING / STOPPED label |
+| 🚗 Car / bus / truck | White corner brackets + `#id` (cyan) `plate` (white) `~distance`, with a MOVING (cyan) / STOPPED (amber) tag under it | Plate shown only after ≥2 consistent reads; the tag appears about 0.5 s after the car is first seen, only when the call is clear |
 | 🏍️ Motorcycle / bicycle | Thin corners + short red bar | Rider merged into the vehicle box, never counted as a pedestrian |
 | 🚶 Pedestrian | Thin corners + small ▼ above the head | Turns red with **CAUTION // PEDESTRIAN** when in your lane |
 | 🚦 Traffic light | Rounded frame + lit color dot | Drawn only when a lit red / yellow / green lamp is found |
@@ -173,7 +169,7 @@ flowchart LR
 |---|---|
 | **Two camera streams only** | Preview + VideoCapture. Detection frames are grabbed from the preview, so limited cameras never drop the video to 720p. |
 | **Latency compensation** | The filter state is separate from the drawn box. The drawn box is predicted ~70 ms ahead, and velocity is known from the second hit. |
-| **Ego-motion** | Background change outside object boxes shows whether you are driving. While driving, a car that keeps its size is moving with you. |
+| **Ego-motion** | Background change outside object boxes shows whether you are driving. Each car's motion is a line fit over 1.5 s: closing speed from its box height (distance) and sideways speed from its position, each with an error bar. Parked cars all show the same motion (yours, reversed); while driving without GPS that shared motion is your speed. A car is MOVING when its motion differs from a parked car's by more than the threshold and the error bar. |
 | **Plate voting** | A dedicated plate detector runs on the sharpest crop of each car, then OCR and format validation. A plate is shown only after consistent reads. |
 | **Battery and heat aware** | Detection slows down on an empty road and when the phone reports it is getting hot; full rate when objects appear. |
 
@@ -233,7 +229,8 @@ Requirements: Android 8.0+ (API 26), ARM64 or ARMv7 phone.
 | **− / +** | Zoom |
 | Top-right chip | Pick video quality and FPS; **About & licenses** at the bottom of the menu |
 | **GPS** | Your speed in km/h at the top left, and accurate MOVING / STOPPED (green when on) |
-| **TR / EN** | Switch the language |
+| **Language** (EN, TR, …) | Opens a small list of 17 languages. Not while recording |
+| **PLATES** | Saved plates with their time, newest first, and where they are kept |
 | **▾** | Hide the controls |
 
 Mount the phone on the windshield in portrait or landscape.
@@ -248,7 +245,8 @@ Location permission is required: without it the app does not open. Every launch 
 |---|---|---|
 | Plate reading | Turkish format check | Exact national format in 42 European countries (below); generic check elsewhere: 4–10 letters and digits with both. Always needs 2 consistent reads |
 | Speed unit | km/h | mph in the US, UK, Liberia and US/UK territories; km/h elsewhere |
-| Language (if you never pressed TR/EN) | Turkish | English |
+
+The app language follows the country (Turkish in Turkey, German in Germany, English where none of the 17 languages is spoken) until you pick one with the language button.
 
 **European plates.** With the country known, the plate text must match that country's format, and the country strip letters (D, F, NL, …) are dropped. Letter/digit mix-ups (O/0, I/1, B/8, S/5, Z/2, G/6) are corrected only where the format says a letter or a digit must be, at most 1 fix for 6–7 characters and 2 for 8+, never for short reads, so a sign or sticker is not turned into a plate.
 
@@ -263,7 +261,7 @@ GPS speed is on by default (tap **GPS** to turn it off). Without a GPS fix every
 | | GPS off | GPS on |
 |---|---|---|
 | Your speed | — | km/h at the top left, also in the video |
-| MOVING / STOPPED while you drive | Guessed from the background; a car moving with you can read as STOPPED | Each car's own speed is worked out from yours: parked cars STOPPED, traffic MOVING |
+| MOVING / STOPPED while you drive | Your speed is estimated from parked cars closing in; good in traffic, can be off with no parked car in view | Each car's own speed is worked out from yours: parked cars STOPPED, traffic MOVING |
 | Other cars' speed | — | `MOVING ~40 KM/H` under the label, rounded to 5 km/h (an estimate: distance comes from the box size) |
 | Are *you* moving? (lane bending, labels) | Guessed from the background | From the GPS: go above 7 km/h, stop below 3.6 km/h |
 | Bus / truck distance | 2.5 m wide from behind (was 1.8 m, read 30% too close) | same |
@@ -288,9 +286,10 @@ All source files sit in the repository root for easy browsing:
 | `PlateRules.kt` | Plate format validation (Turkey + 42 European countries) and per-vehicle voting |
 | `CameraShake.kt` | Hand-shake compensation: boxes follow the camera between detections |
 | `PlateLogger.kt` | Plate log (CSV + photo), deleted automatically within 24 h |
-| `ControlsView.kt` | REC / STOP / SAVE, zoom, quality, GPS, language |
+| `ControlsView.kt` | REC / STOP / SAVE, zoom, quality, GPS, country, language, plates |
+| `LocaleHelper.kt` | The 17 app languages |
 | `yolov8n_int8.onnx` · `plate_int8.onnx` | INT8 models |
-| `strings_en.xml` · `strings_tr.xml` | UI texts |
+| `strings_*.xml` | UI texts (`strings_en.xml` is the default; one file per language) |
 | **`TrafficAI-source.zip`** | The same project in the standard Android Gradle layout, ready to build |
 | **`docs/`** | The iPhone / web version (PWA), served by GitHub Pages |
 | `LICENSE` · `NOTICE` · `THIRD_PARTY_LICENSES.txt` | AGPL-3.0 text, notices and third-party license texts |
@@ -335,7 +334,12 @@ No. Detection, tracking and plate reading all run on the phone, and the APK has 
 
 <details><summary><b>Does it keep the plates it reads?</b></summary>
 
-On Android, briefly. Every confirmed plate (read the same way at least twice) is written to `Documents/TrafficAI/plakalar.csv` (time, plate, position in the recording) with a photo of the vehicle in `Pictures/TrafficAI/Plakalar/`, for example to note a car that drives off after an accident. Nothing leaves the phone, and every record is deleted automatically within 24 hours, also when the app is closed.
+Briefly, on the phone only. Every confirmed plate (read the same way at least twice) is saved with its time, for example to note a car that drives off after an accident. Tap **PLATES** (top right) to see them, newest first, with a photo of the vehicle and the place in the recording.
+
+- **Android:** `Documents/TrafficAI/plakalar.csv` (time, plate, position in the recording) and photos in `Pictures/TrafficAI/Plakalar/`.
+- **iPhone:** in the browser storage of the web app; **Download CSV** in the list exports them.
+
+Nothing leaves the phone, and every record is deleted automatically within 24 hours (on Android also when the app is closed).
 </details>
 
 <details><summary><b>Which plates can it read?</b></summary>
@@ -350,7 +354,7 @@ Detection slows down automatically when the road is empty, and the ONNX threads 
 
 <details><summary><b>Why is the label MOVING when the car is parked?</b></summary>
 
-Without GPS, TrafficAI guesses your own motion from the background, and busy traffic can fool it. Tap **GPS**: with your real speed the label is worked out per car. If it is still wrong with GPS on, please open an issue with a short clip.
+Without GPS, TrafficAI needs at least two cars that move alike (parked cars) to learn your speed; with fewer, the label stays empty rather than guessing. Walking with the phone in your hand, turning it and cars coming into view fake motion for a moment, so there MOVING shows only after it has held for 1 s; with GPS on, walking works best. Tap **GPS**: with your real speed the label is worked out per car. If it is still wrong with GPS on, please open an issue with a short clip.
 </details>
 
 ## 🔒 Privacy
@@ -362,11 +366,11 @@ All detection, tracking and plate reading happen **on the phone**. Camera frames
 - **Single camera, no calibration.** Distance and the closing-vehicle warning come from how fast a box grows in the image (warning above 0.6/s, about 1.7 s to contact). Phone angle, mount height and zoom change the result; there is no radar or lidar.
 - **False alarms.** On our test clips the closing-vehicle warning fired on 0 frames in normal traffic and on 21 frames in a shaky, handheld walking video. This is a small set of clips, not a benchmark.
 - **No precision/recall yet.** Detection, STOP sign, traffic light and plate OCR accuracy have not been measured on a labeled dataset. Night, rain and glare are untested.
-- **Plates.** Exact format checks for Turkey and 42 European countries; elsewhere a generic check that lets more misreads through. Diplomatic, military, temporary and most special or vanity plates are not read; the OCR has no Cyrillic or Greek-only letters, and umlauts read as plain letters (RÜG → RUG). A plate can be misread now and then, so the same car may appear twice in the plate log. The plate log is on Android only.
+- **Plates.** Exact format checks for Turkey and 42 European countries; elsewhere a generic check that lets more misreads through. Diplomatic, military, temporary and most special or vanity plates are not read; the OCR has no Cyrillic or Greek-only letters, and umlauts read as plain letters (RÜG → RUG). A plate can be misread now and then, so the same car may appear twice in the plate log.
 - **Other cars' speed** (GPS on) uses the estimated distance, so treat it as a rough figure (±25%), not a speed measurement.
 - **Following distance and tunnel speed** are estimates: the distance to the car ahead comes from its box size (±25%), and in a tunnel the speed is held from the last fix, so slowing down inside a tunnel shows late.
 - **Country** comes from simplified borders (~1 km): right at a border it can pick the neighbour.
-- **MOVING / STOPPED** needs **GPS** to be reliable while you drive; without it, a car moving with you can read as STOPPED. With GPS, the label uses the estimated distance, so a car very far away (or a wrong distance guess) can still be off. Indoors and in tunnels there is no usable GPS speed.
+- **MOVING / STOPPED** is most reliable with **GPS** while you drive; without it, your speed is estimated from parked cars closing in, so with no parked car in view a label can be off. A label changes only after 0.7 s of clear disagreement, so a real change shows about 0.7 s late. While you drive, cars farther than about 40 m and cars whose measurement is too close to call get no tag rather than a wrong one. With GPS, the label uses the estimated distance, so a wrong distance guess can still be off. Indoors and in tunnels there is no usable GPS speed.
 
 ## ⚠️ Disclaimer
 
@@ -386,243 +390,13 @@ TrafficAI is a research and driver-awareness project, **not a certified safety s
 
 ## 🤝 Contributing
 
-Issues and pull requests are welcome. Please test changes with the on-device harness and keep new UI strings in both English and Turkish.
+Issues and pull requests are welcome. Please test changes with the on-device harness and keep new UI strings in English and Turkish at least (other languages fall back to English).
 
 ## 📄 License
 
 **GNU AGPL-3.0.** The bundled YOLOv8 weights by [Ultralytics](https://github.com/ultralytics/ultralytics) are AGPL-3.0. ONNX Runtime and ONNX Runtime Web are MIT. The plate OCR model ([fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) `cct_s_v2_global`) is MIT. AndroidX, CameraX and WorkManager are Apache-2.0.
 
 Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt). Both apps also show them in-app: quality button (top right) → **About & licenses**.
-
----
-
-## 🌍 Other languages
-
-<details>
-<summary><b>🇹🇷 Türkçe</b></summary>
-
-### 🇹🇷 Türkçe
-
-**📱 iPhone:** App Store gerekmez. [Web uygulamasını][web] **Safari**'de aç, kameraya izin ver, sonra **Paylaş → Ana Ekrana Ekle**. Her şey yine telefonda çalışır; modeller (~26 MB) bir kez iner, sonra çevrimdışı açılır. **🤖 Android:** APK'yı [Releases](../../releases/latest) sayfasından indir.
-
-**TrafficAI**, tamamen telefon üzerinde çalışan gerçek zamanlı bir trafik görüş uygulamasıdır: Android'de uygulama olarak, iPhone'da Safari'den.
-
-- **Algılar:** araçlar, plakalar, yayalar, motosikletler, trafik ışıkları, DUR levhaları ve hayvanlar.
-- **Kayıt:** HUD'u videonun içine işlenmiş, sesli 1080p video.
-- **Hız:** YOLOv8n INT8 (ONNX Runtime) ile 30 FPS önizleme ve tespit başına ~60 ms (Android).
-- **Takip:** Gecikme telafisi sayesinde kutular nesnenin tam üstünde durur.
-- **Akıllı:** GPS olmadan da her şey çalışır. **GPS** tuşuyla hızın ekranda (ve videoda) görünür; GPS açıkken her aracın kendi hızı senin hızından hesaplanır: HAREKETLI / DURUYOR sürerken de doğru olur ve hareketli araçların tahmini hızı (`~40 KM/SA`, 5 km/sa'e yuvarlı) etiketin altında yazar. Konum yalnızca hız için kullanılır, saklanmaz ve gönderilmez.
-- **Uyarılar:** şeridindeki yaya, yoldaki hayvan ve hızla yaklaşan araç.
-- **Ülke ayarları:** Konum izni zorunludur, verilmezse uygulama açılmaz. Her girişte bulunduğun ülke telefonun içinde bulunur (internet yok), eskisi silinir, yalnızca ülke kodu saklanır. GPS'in solundaki ülke tuşundan başka bir ülke (örneğin Türkiye'de Fransız plakası için Fransa) elle seçilebilir; listede sadece plakası okunabilen ülkeler var, seçim uygulama kapanana kadar geçerli. Türkiye'de TR plaka kuralı ve km/sa; 42 Avrupa ülkesinde (Almanya, Fransa, İtalya, İspanya, Hollanda, İngiltere, Polonya, Yunanistan, Bulgaristan…) o ülkenin plaka formatı, diğer ülkelerde genel plaka kuralı, ABD/İngiltere'de mph, dil seçmediysen İngilizce.
-- **Takip mesafesi ve tünel:** 30 km/sa üstünde öndeki araçla aran 2 saniyenin altına inerse uyarı verir. Tünelde GPS kesilince son hız, görüntü hâlâ hareket ediyorsa korunur (`~50 KM/SA // GPS YOK // TAHMINI`).
-- **Kurulum:** APK'yı [Releases](../../releases/latest) sayfasından indir. Android 8.0+ gerekir, kamera ve konum izni zorunlu, mikrofon izni ses için.
-- **Gizlilik:** Tüm analiz cihazda yapılır, hiçbir görüntü yüklenmez. Konum hiçbir yere gönderilmez; yalnızca ülke kodu saklanır.
-- **Uyarı:** Sertifikalı bir güvenlik sistemi değildir; sürerken telefonu kullanma.
-- **Lisans:** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇨🇳 中文</b></summary>
-
-### 🇨🇳 中文
-
-**📱 iPhone：** 无需 App Store。在 **Safari** 中打开[网页应用][web]，允许使用相机，然后点 **分享 → 添加到主屏幕**。所有处理仍在手机本地完成；模型（约 26 MB）只下载一次，之后可离线打开。**🤖 Android：** 从 [Releases](../../releases/latest) 下载 APK。
-
-**TrafficAI** 是一款完全在手机本地运行的实时交通视觉应用：Android 上是 App，iPhone 上直接在 Safari 中运行。
-
-- **检测：** 车辆、车牌、行人、摩托车、交通信号灯、STOP 标志和动物。
-- **录制：** 带声音的 1080p 视频，HUD 直接绘制到视频中。
-- **性能：** YOLOv8n INT8 (ONNX Runtime)，预览 30 FPS，每次检测约 60 ms。
-- **跟踪：** 带延迟补偿，检测框紧贴目标。
-- **智能：** 点按 **GPS** 显示车速；开启 GPS 后，行驶中的 MOVING / STOPPED 也准确，并显示其他车辆的估计速度。位置仅用于车速，不保存、不上传。 需要位置权限（否则无法打开）：每次启动在手机上离线识别所在国家，只保存国家代码；按国家调整车牌规则、速度单位和语言。车距过近（低于 2 秒）会提醒；隧道中 GPS 中断时估算车速。
-- **警告：** 本车道行人、路上的动物以及快速接近的车辆。
-- **安装：** 从 [Releases](../../releases/latest) 下载 APK。需要 Android 8.0+，并授予相机和麦克风权限。
-- **隐私：** 所有分析都在手机本地完成，不上传任何画面。
-- **声明：** 本项目不是经过认证的安全系统，驾驶时请勿操作手机。
-- **许可证：** GNU AGPL-3.0。
-
-</details>
-
-<details>
-<summary><b>🇮🇳 हिन्दी</b></summary>
-
-### 🇮🇳 हिन्दी
-
-**📱 iPhone:** App Store की ज़रूरत नहीं। [वेब ऐप][web] को **Safari** में खोलें, कैमरा की अनुमति दें, फिर **Share → Add to Home Screen** दबाएँ। सब कुछ फ़ोन पर ही चलता है; मॉडल (~26 MB) एक बार डाउनलोड होते हैं, फिर ऐप ऑफ़लाइन भी खुलता है। **🤖 Android:** APK [Releases](../../releases/latest) से डाउनलोड करें।
-
-**TrafficAI** एक रियल-टाइम ट्रैफ़िक विज़न ऐप है जो पूरी तरह फ़ोन पर चलता है: Android पर ऐप के रूप में, iPhone पर सीधे Safari में।
-
-- **पहचान:** वाहन, नंबर प्लेट, पैदल यात्री, मोटरसाइकिल, ट्रैफ़िक लाइट, STOP साइन और जानवर।
-- **रिकॉर्डिंग:** आवाज़ के साथ 1080p वीडियो, जिसमें HUD सीधे वीडियो में बनता है।
-- **प्रदर्शन:** YOLOv8n INT8 (ONNX Runtime) के साथ 30 FPS प्रीव्यू और हर पहचान लगभग 60 ms।
-- **ट्रैकिंग:** लेटेंसी की भरपाई के कारण बॉक्स वस्तु पर टिका रहता है।
-- **स्मार्ट:** **GPS** दबाएँ तो आपकी गति दिखती है; GPS चालू होने पर गाड़ी चलाते समय भी MOVING / STOPPED सही रहता है और दूसरी गाड़ियों की अनुमानित गति दिखती है। लोकेशन सिर्फ़ गति के लिए है, न सहेजी जाती है न भेजी जाती है। लोकेशन अनुमति ज़रूरी है (इसके बिना ऐप नहीं खुलता): हर बार फ़ोन पर ही देश पहचाना जाता है, सिर्फ़ देश कोड सहेजा जाता है; प्लेट नियम, गति इकाई और भाषा देश के अनुसार। आगे वाली गाड़ी से 2 सेकंड से कम दूरी पर चेतावनी; सुरंग में GPS न होने पर गति का अनुमान।
-- **चेतावनियाँ:** आपकी लेन में पैदल यात्री, सड़क पर जानवर और तेज़ी से पास आता वाहन।
-- **इंस्टॉल:** APK [Releases](../../releases/latest) से डाउनलोड करें। Android 8.0+ चाहिए, साथ में कैमरा और माइक्रोफ़ोन की अनुमति।
-- **गोपनीयता:** सारा विश्लेषण फ़ोन पर होता है, कोई तस्वीर अपलोड नहीं होती।
-- **अस्वीकरण:** यह प्रमाणित सुरक्षा प्रणाली नहीं है। गाड़ी चलाते समय फ़ोन न चलाएँ।
-- **लाइसेंस:** GNU AGPL-3.0।
-
-</details>
-
-<details>
-<summary><b>🇪🇸 Español</b></summary>
-
-### 🇪🇸 Español
-
-**📱 iPhone:** sin App Store. Abre la [app web][web] en **Safari**, permite la cámara y toca **Compartir → Añadir a pantalla de inicio**. Todo sigue funcionando en el teléfono; los modelos (~26 MB) se descargan una vez y después abre sin conexión. **🤖 Android:** descarga el APK desde [Releases](../../releases/latest).
-
-**TrafficAI** es una app de visión de tráfico en tiempo real que funciona completamente en el teléfono: como app en Android y desde Safari en iPhone.
-
-- **Detecta:** vehículos, matrículas, peatones, motos, semáforos, señales de STOP y animales.
-- **Graba:** vídeo 1080p con audio y el HUD integrado.
-- **Rendimiento:** YOLOv8n INT8 (ONNX Runtime). Vista previa a 30 FPS y ~60 ms por detección.
-- **Seguimiento:** compensa la latencia, así las cajas quedan pegadas al objeto.
-- **Inteligente:** pulsa **GPS** para ver tu velocidad; con GPS, MOVING / STOPPED es correcto también mientras conduces y se muestra la velocidad estimada de los demás coches. La ubicación solo se usa para la velocidad: no se guarda ni se envía. El permiso de ubicación es obligatorio: en cada inicio detecta el país en el teléfono (sin internet), guarda solo el código del país y ajusta matrículas, unidad de velocidad e idioma. Avisa si vas a menos de 2 s del coche de delante y estima la velocidad en túneles.
-- **Avisos:** peatón en tu carril, animal en la vía y vehículo que se acerca rápido.
-- **Instalación:** descarga el APK desde [Releases](../../releases/latest). Requiere Android 8.0+ y permisos de cámara y micrófono.
-- **Privacidad:** todo el análisis ocurre en el dispositivo y no se sube ninguna imagen.
-- **Aviso:** no es un sistema de seguridad certificado; no uses el teléfono mientras conduces.
-- **Licencia:** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇫🇷 Français</b></summary>
-
-### 🇫🇷 Français
-
-**📱 iPhone :** sans App Store. Ouvrez l'[application web][web] dans **Safari**, autorisez la caméra, puis touchez **Partager → Sur l'écran d'accueil**. Tout fonctionne toujours sur le téléphone ; les modèles (~26 Mo) sont téléchargés une fois, ensuite l'app s'ouvre hors ligne. **🤖 Android :** téléchargez l'APK depuis [Releases](../../releases/latest).
-
-**TrafficAI** est une application de vision routière en temps réel qui fonctionne entièrement sur le téléphone : en app sur Android, et depuis Safari sur iPhone.
-
-- **Détecte :** véhicules, plaques, piétons, motos, feux tricolores, panneaux STOP et animaux.
-- **Enregistre :** vidéo 1080p avec le son et le HUD intégré.
-- **Performances :** YOLOv8n INT8 (ONNX Runtime). Aperçu à 30 FPS et ~60 ms par détection.
-- **Suivi :** la latence est compensée, les cadres restent collés aux objets.
-- **Intelligent :** touchez **GPS** pour afficher votre vitesse ; avec le GPS, MOVING / STOPPED reste juste en roulant et la vitesse estimée des autres voitures s'affiche. La position sert uniquement à la vitesse : ni stockée ni envoyée. L'autorisation de localisation est obligatoire : à chaque lancement, le pays est détecté sur le téléphone (sans internet), seul le code pays est conservé ; plaques, unité de vitesse et langue suivent le pays. Alerte si vous suivez à moins de 2 s et vitesse estimée dans les tunnels.
-- **Alertes :** piéton sur votre voie, animal sur la route et véhicule qui se rapproche vite.
-- **Installation :** téléchargez l'APK depuis [Releases](../../releases/latest). Android 8.0+ requis, avec les autorisations caméra et micro.
-- **Confidentialité :** toute l'analyse se fait sur l'appareil et aucune image n'est envoyée.
-- **Avertissement :** ce n'est pas un système de sécurité certifié ; ne manipulez pas le téléphone en conduisant.
-- **Licence :** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇸🇦 العربية</b></summary>
-
-<div dir="rtl">
-
-### 🇸🇦 العربية
-
-**📱 iPhone:** بدون App Store. افتح [تطبيق الويب][web] في **Safari**، واسمح بالكاميرا، ثم اضغط **مشاركة ← إضافة إلى الشاشة الرئيسية**. كل شيء يعمل على الهاتف؛ تُنزَّل النماذج (~26 ميغابايت) مرة واحدة، وبعدها يفتح التطبيق دون اتصال. **🤖 Android:** نزّل ملف APK من [Releases](../../releases/latest).
-
-**TrafficAI** تطبيق رؤية مرورية فورية يعمل بالكامل على الهاتف: كتطبيق على Android، ومن Safari مباشرة على iPhone.
-
-- **يكتشف:** المركبات، اللوحات، المشاة، الدراجات النارية، إشارات المرور، لافتات STOP والحيوانات.
-- **التسجيل:** فيديو بدقة 1080p مع الصوت، وواجهة HUD مرسومة داخل الفيديو.
-- **الأداء:** نموذج YOLOv8n بدقة INT8 عبر ONNX Runtime، مع معاينة 30 إطارًا في الثانية ونحو 60 مللي ثانية لكل اكتشاف.
-- **التتبع:** يعوّض التأخير، لذا يبقى المربع ملتصقًا بالجسم.
-- **ذكي:** اضغط **GPS** لعرض سرعتك؛ مع GPS تبقى تسمية MOVING / STOPPED صحيحة أثناء القيادة وتظهر السرعة التقديرية للسيارات الأخرى. يُستخدم الموقع للسرعة فقط، ولا يُحفظ ولا يُرسل. إذن الموقع إلزامي: عند كل تشغيل يُحدَّد البلد على الهاتف دون إنترنت ويُحفظ رمز البلد فقط؛ تتبع قواعد اللوحات ووحدة السرعة واللغة البلد. تنبيه عند مسافة أقل من ثانيتين عن السيارة الأمامية وتقدير السرعة في الأنفاق.
-- **التحذيرات:** مشاة في مسارك، حيوان على الطريق، ومركبة تقترب بسرعة.
-- **التثبيت:** نزّل ملف APK من [Releases](../../releases/latest). يتطلب Android 8.0 أو أحدث، مع إذن الكاميرا والميكروفون.
-- **الخصوصية:** كل التحليل يتم على الجهاز ولا تُرفع أي صورة.
-- **تنبيه:** ليس نظام أمان معتمدًا، ولا تستخدم الهاتف أثناء القيادة.
-- **الترخيص:** GNU AGPL-3.0.
-
-</div>
-
-</details>
-
-<details>
-<summary><b>🇧🇷 Português</b></summary>
-
-### 🇧🇷 Português
-
-**📱 iPhone:** sem App Store. Abra o [app web][web] no **Safari**, permita a câmera e toque em **Compartilhar → Adicionar à Tela de Início**. Tudo continua rodando no celular; os modelos (~26 MB) são baixados uma vez e depois o app abre offline. **🤖 Android:** baixe o APK em [Releases](../../releases/latest).
-
-**TrafficAI** é um app de visão de trânsito em tempo real que roda inteiramente no celular: como app no Android e direto do Safari no iPhone.
-
-- **Detecta:** veículos, placas, pedestres, motos, semáforos, placas de PARE (STOP) e animais.
-- **Grava:** vídeo 1080p com áudio e o HUD já embutido.
-- **Desempenho:** YOLOv8n INT8 (ONNX Runtime). Prévia a 30 FPS e ~60 ms por detecção.
-- **Rastreamento:** compensa a latência, então as caixas ficam grudadas no objeto.
-- **Inteligente:** toque em **GPS** para ver sua velocidade; com GPS, MOVING / STOPPED fica correto também enquanto você dirige e a velocidade estimada dos outros carros aparece. A localização é usada só para a velocidade: não é salva nem enviada. A permissão de localização é obrigatória: a cada abertura o país é detectado no telefone (sem internet) e só o código do país é guardado; placas, unidade de velocidade e idioma seguem o país. Alerta de distância abaixo de 2 s e velocidade estimada em túneis.
-- **Alertas:** pedestre na sua faixa, animal na pista e veículo se aproximando rápido.
-- **Instalação:** baixe o APK em [Releases](../../releases/latest). Requer Android 8.0+ e permissões de câmera e microfone.
-- **Privacidade:** toda a análise acontece no aparelho e nenhuma imagem é enviada.
-- **Aviso:** não é um sistema de segurança certificado; não mexa no celular enquanto dirige.
-- **Licença:** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇷🇺 Русский</b></summary>
-
-### 🇷🇺 Русский
-
-**📱 iPhone:** без App Store. Откройте [веб-приложение][web] в **Safari**, разрешите доступ к камере и нажмите **Поделиться → На экран «Домой»**. Всё по-прежнему работает на телефоне; модели (~26 МБ) скачиваются один раз, дальше приложение открывается офлайн. **🤖 Android:** скачайте APK в [Releases](../../releases/latest).
-
-**TrafficAI** — приложение для распознавания дорожной обстановки в реальном времени, которое работает полностью на смартфоне: как приложение на Android и прямо из Safari на iPhone.
-
-- **Распознаёт:** автомобили, номера, пешеходов, мотоциклы, светофоры, знаки STOP и животных.
-- **Запись:** видео 1080p со звуком, HUD встроен прямо в видео.
-- **Производительность:** YOLOv8n INT8 (ONNX Runtime). Превью 30 FPS и ~60 мс на одно распознавание.
-- **Трекинг:** компенсирует задержку, поэтому рамки не отстают от объектов.
-- **Умная логика:** нажмите **GPS**, чтобы видеть свою скорость; с GPS метка MOVING / STOPPED верна и во время движения, а также показывается примерная скорость других машин. Геопозиция нужна только для скорости: не сохраняется и не отправляется. Доступ к геопозиции обязателен: при каждом запуске страна определяется на телефоне (без интернета), сохраняется только её код; номера, единицы скорости и язык настраиваются по стране. Предупреждение о дистанции меньше 2 с и оценка скорости в туннелях.
-- **Предупреждения:** пешеход на вашей полосе, животное на дороге и быстро приближающийся автомобиль.
-- **Установка:** скачайте APK в [Releases](../../releases/latest). Нужны Android 8.0+ и разрешения на камеру и микрофон.
-- **Конфиденциальность:** весь анализ выполняется на устройстве, изображения никуда не загружаются.
-- **Внимание:** это не сертифицированная система безопасности; не пользуйтесь телефоном за рулём.
-- **Лицензия:** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇩🇪 Deutsch</b></summary>
-
-### 🇩🇪 Deutsch
-
-**📱 iPhone:** kein App Store nötig. Öffne die [Web-App][web] in **Safari**, erlaube die Kamera und tippe auf **Teilen → Zum Home-Bildschirm**. Alles läuft weiterhin auf dem Handy; die Modelle (~26 MB) werden einmal geladen, danach startet die App auch offline. **🤖 Android:** APK unter [Releases](../../releases/latest) herunterladen.
-
-**TrafficAI** ist eine Echtzeit-Verkehrserkennung, die vollständig auf dem Smartphone läuft: als App auf Android und direkt aus Safari auf dem iPhone.
-
-- **Erkennt:** Fahrzeuge, Kennzeichen, Fußgänger, Motorräder, Ampeln, STOP-Schilder und Tiere.
-- **Aufnahme:** 1080p-Video mit Ton, das HUD ist direkt im Video.
-- **Leistung:** YOLOv8n INT8 (ONNX Runtime). 30 FPS Vorschau und ~60 ms pro Erkennung.
-- **Tracking:** gleicht die Latenz aus, damit die Boxen am Objekt bleiben.
-- **Intelligent:** Tippe auf **GPS**, um deine Geschwindigkeit zu sehen; mit GPS stimmt MOVING / STOPPED auch während der Fahrt, und die geschätzte Geschwindigkeit anderer Autos wird angezeigt. Der Standort dient nur der Geschwindigkeit: nicht gespeichert, nicht gesendet. Standortzugriff ist Pflicht: Bei jedem Start wird das Land auf dem Handy erkannt (ohne Internet), nur der Ländercode wird gespeichert; Kennzeichen, Tempo-Einheit und Sprache folgen dem Land. Warnung bei weniger als 2 s Abstand und geschätzte Geschwindigkeit im Tunnel.
-- **Warnungen:** Fußgänger in deiner Spur, Tier auf der Straße und schnell näherkommendes Fahrzeug.
-- **Installation:** APK unter [Releases](../../releases/latest) herunterladen. Benötigt Android 8.0+ sowie Kamera- und Mikrofonberechtigung.
-- **Datenschutz:** Die gesamte Analyse läuft auf dem Gerät, es werden keine Bilder hochgeladen.
-- **Hinweis:** kein zertifiziertes Sicherheitssystem; das Handy während der Fahrt nicht bedienen.
-- **Lizenz:** GNU AGPL-3.0.
-
-</details>
-
-<details>
-<summary><b>🇯🇵 日本語</b></summary>
-
-### 🇯🇵 日本語
-
-**📱 iPhone：** App Store は不要です。**Safari** で[ウェブアプリ][web]を開き、カメラを許可して **共有 → ホーム画面に追加** をタップします。処理はすべて端末内で行われます。モデル（約 26 MB）は初回のみダウンロードされ、その後はオフラインでも起動します。**🤖 Android：** [Releases](../../releases/latest) から APK をダウンロード。
-
-**TrafficAI** は、スマートフォン上だけで動作するリアルタイム交通認識アプリです。Android ではアプリとして、iPhone では Safari から直接動作します。
-
-- **検出：** 車両、ナンバープレート、歩行者、バイク、信号機、STOP 標識、動物。
-- **録画：** 音声付きの 1080p 動画。HUD は動画に直接描き込まれます。
-- **性能：** YOLOv8n INT8 (ONNX Runtime)。プレビュー 30 FPS、1 回の検出は約 60 ms。
-- **追跡：** 遅延を補正するため、枠が対象に吸い付くように追従します。
-- **スマート：** **GPS** をタップすると自車の速度を表示。GPS オン時は走行中も MOVING / STOPPED が正確で、他車の推定速度も表示します。位置情報は速度にのみ使い、保存も送信もしません。 位置情報の許可は必須です。起動のたびに端末上で国を判定し（通信なし）、国コードだけを保存。ナンバー規則・速度単位・言語が国に合わせて変わります。車間 2 秒未満で警告し、トンネル内では速度を推定します。
-- **警告：** 自車線の歩行者、路上の動物、急接近する車両。
-- **インストール：** [Releases](../../releases/latest) から APK をダウンロード。Android 8.0 以上と、カメラ・マイクの権限が必要です。
-- **プライバシー：** 解析はすべて端末内で行われ、画像はアップロードされません。
-- **注意：** 認証済みの安全システムではありません。運転中はスマートフォンを操作しないでください。
-- **ライセンス：** GNU AGPL-3.0。
-
-</details>
 
 ---
 

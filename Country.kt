@@ -14,8 +14,11 @@ object Country {
     fun mph(code: String?) = code in MPH
     /** Turkish plate rules in Turkey (and while the country is unknown), a generic rule elsewhere. */
     fun trPlates(code: String?) = code == null || code == "TR"
-    /** Default language when the user has not picked one. */
-    fun lang(code: String?) = if (code == null || code == "TR") LocaleHelper.TR else LocaleHelper.EN
+    /** Country -> app language (one of [LocaleHelper.LANGS]); English elsewhere. Same table as web/country.js. */
+    private val LANG = mapOf("AE" to "ar", "AO" to "pt", "AR" to "es", "AT" to "de", "BE" to "fr", "BF" to "fr", "BH" to "ar", "BJ" to "fr", "BO" to "es", "BR" to "pt", "BY" to "ru", "CD" to "fr", "CG" to "fr", "CH" to "de", "CI" to "fr", "CL" to "es", "CM" to "fr", "CN" to "zh", "CO" to "es", "CR" to "es", "CU" to "es", "CV" to "pt", "CY" to "el", "DE" to "de", "DO" to "es", "DZ" to "ar", "EC" to "es", "EG" to "ar", "ES" to "es", "FR" to "fr", "GA" to "fr", "GN" to "fr", "GQ" to "es", "GR" to "el", "GT" to "es", "GW" to "pt", "HK" to "zh", "HN" to "es", "HT" to "fr", "IN" to "hi", "IQ" to "ar", "IT" to "it", "JO" to "ar", "KG" to "ru", "KW" to "ar", "KZ" to "ru", "LB" to "ar", "LI" to "de", "LU" to "fr", "LY" to "ar", "MA" to "ar", "MC" to "fr", "MD" to "ro", "MG" to "fr", "ML" to "fr", "MO" to "zh", "MR" to "ar", "MX" to "es", "MZ" to "pt", "NE" to "fr", "NI" to "es", "NL" to "nl", "OM" to "ar", "PA" to "es", "PE" to "es", "PL" to "pl", "PR" to "es", "PS" to "ar", "PT" to "pt", "PY" to "es", "QA" to "ar", "RO" to "ro", "RU" to "ru", "SA" to "ar", "SD" to "ar", "SE" to "sv", "SG" to "zh", "SM" to "it", "SN" to "fr", "SR" to "nl", "ST" to "pt", "SV" to "es", "SY" to "ar", "TD" to "fr", "TG" to "fr", "TL" to "pt", "TN" to "ar", "TR" to "tr", "TW" to "zh", "UA" to "uk", "UY" to "es", "VA" to "it", "VE" to "es", "YE" to "ar")
+
+    /** Default language when the user has not picked one (Turkish while the country is unknown). */
+    fun lang(code: String?) = if (code == null) LocaleHelper.TR else LANG[code] ?: LocaleHelper.EN
 
     /** Hand parser for the fixed countries.json shape (org.json is not available in JVM unit tests). */
     fun parse(json: String): Map<String, List<IntArray>> {

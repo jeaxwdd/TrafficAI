@@ -23,7 +23,6 @@
     <string name="btn_rec">KAYIT</string>
     <string name="btn_stop">DUR</string>
     <string name="btn_save">KAYDET</string>
-    <string name="btn_lang">EN</string>
     <string name="a11y_controls">Kamera kontrolleri</string>
     <string name="a11y_record_start">Video kaydını başlat</string>
     <string name="a11y_record_stop">Video kaydını durdur</string>
@@ -98,4 +97,11 @@
     <string name="country_note">Ülke konumuna göre otomatik seçilir. Başka bir ülkenin plakasını okumak için buradan seç. Uygulama yeniden açılınca yine konuma göre seçilir. Listede plakası okunabilen ülkeler var: Türkiye ve 42 Avrupa ülkesi.</string>
     <string name="country_auto">Otomatik (konuma göre): %1$s</string>
     <string name="toast_country">Plaka ülkesi: %1$s</string>
+    <string name="btn_plates">PLAKA</string>
+    <string name="a11y_plates">Kaydedilen plakalar</string>
+    <string name="plates_title">Kaydedilen plakalar</string>
+    <string name="plates_where">%1$d plaka · Kayıt yeri: Belgeler/TrafficAI/plakalar.csv, fotoğraflar: Resimler/TrafficAI/Plakalar. Yalnızca bu telefonda, 24 saat içinde silinir.</string>
+    <string name="plates_empty">Henüz kaydedilen plaka yok. Bir plaka en az 2 kez aynı okununca buraya eklenir.</string>
+    <string name="plates_rec">kayıt %1$s</string>
+    <string name="lang_title">Dil</string>
 </resources>

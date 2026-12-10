@@ -20,8 +20,8 @@ android {
         applicationId = "com.trafficai.lpr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 38
-        versionName = "4.7"
+        versionCode = 40
+        versionName = "4.9"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Emulator testing only: ./gradlew assembleRelease -Pemu
@@ -68,6 +68,11 @@ android {
 
     androidResources {
         noCompress += listOf("onnx", "txt", "bin", "json")
+    }
+
+    lint {
+        // The 10 European languages translate the visible strings; screen-reader texts fall back to English.
+        disable += "MissingTranslation"
     }
 
     packaging {

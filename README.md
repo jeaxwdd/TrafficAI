@@ -242,6 +242,8 @@ Mount the phone on the windshield in portrait or landscape.
 
 Location permission is required: without it the app does not open. Every launch the app finds the country you are in **on the phone** (built-in Natural Earth borders, no internet, no map service), deletes the old one and keeps only the new country code. Until the location arrives it uses the SIM / phone-language country.
 
+**Country button** (left of GPS, shows the code in use). To read plates from another country, for example a French car in Turkey, tap it and pick the country. The list has only the countries whose plates the app can read: Turkey and the 42 European countries. The choice lasts until the app is closed. On the next launch the country follows the location again. A hand-picked country shows in cyan.
+
 | Setting | Turkey | Elsewhere |
 |---|---|---|
 | Plate reading | Turkish format check | Exact national format in 42 European countries (below); generic check elsewhere: 4–10 letters and digits with both. Always needs 2 consistent reads |
@@ -411,7 +413,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Takip:** Gecikme telafisi sayesinde kutular nesnenin tam üstünde durur.
 - **Akıllı:** GPS olmadan da her şey çalışır. **GPS** tuşuyla hızın ekranda (ve videoda) görünür; GPS açıkken her aracın kendi hızı senin hızından hesaplanır: HAREKETLI / DURUYOR sürerken de doğru olur ve hareketli araçların tahmini hızı (`~40 KM/SA`, 5 km/sa'e yuvarlı) etiketin altında yazar. Konum yalnızca hız için kullanılır, saklanmaz ve gönderilmez.
 - **Uyarılar:** şeridindeki yaya, yoldaki hayvan ve hızla yaklaşan araç.
-- **Ülke ayarları:** Konum izni zorunludur, verilmezse uygulama açılmaz. Her girişte bulunduğun ülke telefonun içinde bulunur (internet yok), eskisi silinir, yalnızca ülke kodu saklanır. Türkiye'de TR plaka kuralı ve km/sa; 42 Avrupa ülkesinde (Almanya, Fransa, İtalya, İspanya, Hollanda, İngiltere, Polonya, Yunanistan, Bulgaristan…) o ülkenin plaka formatı, diğer ülkelerde genel plaka kuralı, ABD/İngiltere'de mph, dil seçmediysen İngilizce.
+- **Ülke ayarları:** Konum izni zorunludur, verilmezse uygulama açılmaz. Her girişte bulunduğun ülke telefonun içinde bulunur (internet yok), eskisi silinir, yalnızca ülke kodu saklanır. GPS'in solundaki ülke tuşundan başka bir ülke (örneğin Türkiye'de Fransız plakası için Fransa) elle seçilebilir; listede sadece plakası okunabilen ülkeler var, seçim uygulama kapanana kadar geçerli. Türkiye'de TR plaka kuralı ve km/sa; 42 Avrupa ülkesinde (Almanya, Fransa, İtalya, İspanya, Hollanda, İngiltere, Polonya, Yunanistan, Bulgaristan…) o ülkenin plaka formatı, diğer ülkelerde genel plaka kuralı, ABD/İngiltere'de mph, dil seçmediysen İngilizce.
 - **Takip mesafesi ve tünel:** 30 km/sa üstünde öndeki araçla aran 2 saniyenin altına inerse uyarı verir. Tünelde GPS kesilince son hız, görüntü hâlâ hareket ediyorsa korunur (`~50 KM/SA // GPS YOK // TAHMINI`).
 - **Kurulum:** APK'yı [Releases](../../releases/latest) sayfasından indir. Android 8.0+ gerekir, kamera ve konum izni zorunlu, mikrofon izni ses için.
 - **Gizlilik:** Tüm analiz cihazda yapılır, hiçbir görüntü yüklenmez. Konum hiçbir yere gönderilmez; yalnızca ülke kodu saklanır.

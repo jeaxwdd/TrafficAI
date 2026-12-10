@@ -290,6 +290,7 @@ class ControlsView @JvmOverloads constructor(
         btnQuality.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         btnGps.visibility = btnQuality.visibility
         btnCountry.visibility = btnQuality.visibility
+        btnPlates.visibility = btnQuality.visibility
         onHiddenChanged?.invoke(hidden)
         if (hidden) {
             toggle.contentDescription = context.getString(R.string.a11y_show_controls)

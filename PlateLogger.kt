@@ -92,13 +92,17 @@ class PlateLogger(private val context: Context) {
         private fun legacyCsv() =
             File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "TrafficAI").apply { mkdirs() }, CSV_NAME)
 
-        /** The CSV in MediaStore (Android 10+), or null. */
+        /**
+         * Our CSV in MediaStore (Android 10+), or null. After a reinstall the old plakalar.csv belongs to no app and
+         * is not visible; the new one is then saved as "plakalar (1).csv", so any plakalar*.csv we can see is ours.
+         */
         private fun findCsv(context: Context): Uri? {
             val files = MediaStore.Files.getContentUri("external")
             return context.contentResolver.query(
                 files, arrayOf(MediaStore.Files.FileColumns._ID),
-                "${MediaStore.Files.FileColumns.RELATIVE_PATH}=? AND ${MediaStore.Files.FileColumns.DISPLAY_NAME}=?",
-                arrayOf("${Environment.DIRECTORY_DOCUMENTS}/TrafficAI/", CSV_NAME), null
+                "${MediaStore.Files.FileColumns.RELATIVE_PATH}=? AND ${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("${Environment.DIRECTORY_DOCUMENTS}/TrafficAI/", "plakalar%.csv"),
+                "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
             )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(files, c.getLong(0)) else null }
         }
 

@@ -218,6 +218,11 @@ async function startCamera() {
   // Like Android: some cameras accept 60 but deliver 30; ask once more with a minimum, keep 30 if refused.
   if (fps >= 60 && (mine.getSettings().frameRate || 0) < 50) {
     await mine.applyConstraints({ width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { min: 50, ideal: 60 } }).catch(() => {});
+    // Nothing picked in the menu yet: like Android (CameraX picks a size that supports 60 fps), 60 fps
+    // goes before resolution (iPhone Safari gives 1080p at 30 only). A pick from the menu is kept as is.
+    if (!prefs.quality && (mine.getSettings().frameRate || 0) < 50) {
+      await mine.applyConstraints({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60 } }).catch(() => {});
+    }
   }
   video.srcObject = s;
   try { await video.play(); } catch (e) { if (gen !== camGen) return; throw e; }
@@ -932,7 +937,8 @@ function showQualityMenu() {
   const quals = QUALS.filter((q) => q.w <= maxLong);
   const fpsList = [60, 30].filter((f) => f === 30 || f <= (caps.frameRate?.max || 30));
   const s = track.getSettings();
-  const curQ = prefs.quality || 'FHD', curF = Math.round(s.frameRate || 30) >= 45 ? 60 : 30;
+  const short = Math.min(s.width || 1080, s.height || 1920);
+  const curQ = prefs.quality || (short >= 2160 ? 'UHD' : short >= 1080 ? 'FHD' : short >= 720 ? 'HD' : 'SD'), curF = Math.round(s.frameRate || 30) >= 45 ? 60 : 30;
   menu.innerHTML = `<div class="t">${t('menu_title')}</div>`;
   for (const q of quals) for (const f of fpsList) {
     const b = document.createElement('button');

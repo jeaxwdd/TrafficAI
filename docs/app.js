@@ -219,11 +219,6 @@ async function startCamera() {
   if (fps >= 60 && (mine.getSettings().frameRate || 0) < 50) {
     await mine.applyConstraints({ width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { min: 50, ideal: 60 } }).catch(() => {});
   }
-  // Safari (iPhone) gives 30 fps at 1080p even when 60 is asked, but 60 at 720p: step down once, so the picture is 60 fps.
-  if (fps >= 60 && q.k === 'FHD' && (mine.getSettings().frameRate || 0) < 50) {
-    prefs.quality = 'HD'; localStorage.setItem('camera', JSON.stringify(prefs));
-    return startCamera();
-  }
   video.srcObject = s;
   try { await video.play(); } catch (e) { if (gen !== camGen) return; throw e; }
   if (gen !== camGen) return;

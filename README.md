@@ -67,7 +67,7 @@ Open the [web app][web] in **Safari** → allow the camera → **Share → Add t
 - [TrafficAI vs. typical dashcam AI](#-trafficai-vs-typical-dashcam-ai)
 - [Performance](#-performance)
 - [Install](#-install) · [Usage](#️-usage) · [Files](#-files) · [Build](#️-build-from-source)
-- [FAQ](#-faq) · [Privacy](#-privacy) · [Disclaimer](#️-disclaimer) · [Roadmap](#️-roadmap) · [License](#-license)
+- [FAQ](#-faq) · [Privacy](#-privacy) · [Limitations](#-limitations) · [Disclaimer](#️-disclaimer) · [Roadmap](#️-roadmap) · [License](#-license)
 - [Other languages](#-other-languages)
 
 </details>
@@ -93,7 +93,7 @@ Most "dashcam AI" projects need a laptop GPU or send video to the cloud. **Traff
 </td>
 <td width="50%" valign="top">
 
-🚗 **Ego-motion aware.** It knows whether *your* car is moving, so MOVING / STOPPED stays correct while you drive.
+🚗 **Ego-motion aware.** It knows whether *your* car is moving and judges MOVING / STOPPED relative to you while you drive (see [Limitations](#-limitations)).
 
 🏍️ **Rider-aware.** A rider and the motorcycle share one box, and the rider is never flagged as a pedestrian.
 
@@ -143,7 +143,7 @@ Most "dashcam AI" projects need a laptop GPU or send video to the cloud. **Traff
 | 🚦 Traffic light | Rounded frame + lit color dot | Drawn only when a lit red / yellow / green lamp is found |
 | 🛑 STOP sign | Red octagon | Needs a red + white color check held for 3 frames |
 | 🐕 Animal | White ellipse | **CAUTION // ANIMAL** when on the road ahead |
-| ⚠️ Closing vehicle | Red box | **CAUTION // CLOSING VEHICLE** when the car straight ahead approaches fast (≈2 s to contact) |
+| ⚠️ Closing vehicle | Red box | **CAUTION // CLOSING VEHICLE** when the car straight ahead approaches fast (about 1.7 s to contact) |
 
 ## 🔭 Longer detection range
 
@@ -175,7 +175,7 @@ flowchart LR
 | **Latency compensation** | The filter state is separate from the drawn box. The drawn box is predicted ~70 ms ahead, and velocity is known from the second hit. |
 | **Ego-motion** | Background change outside object boxes shows whether you are driving. While driving, a car that keeps its size is moving with you. |
 | **Plate voting** | A dedicated plate detector runs on the sharpest crop of each car, then OCR and format validation. A plate is shown only after consistent reads. |
-| **Battery aware** | Detection slows down on an empty road and runs at full rate when objects appear. |
+| **Battery and heat aware** | Detection slows down on an empty road and when the phone reports it is getting hot; full rate when objects appear. |
 
 ## 🥊 TrafficAI vs. typical dashcam AI
 
@@ -183,7 +183,7 @@ flowchart LR
 |---|:---:|:---:|
 | Runs on the phone, no cloud | ❌ | ✅ |
 | Boxes stay on fast objects (latency compensated) | ❌ | ✅ |
-| MOVING / STOPPED correct while you drive | ❌ | ✅ |
+| Knows when *you* are driving (ego-motion) | ❌ | ✅ |
 | Motorcycle rider ≠ pedestrian | ❌ | ✅ |
 | STOP sign verified before display | ❌ | ✅ |
 | HUD burned into 1080p video with audio | ❌ | ✅ |
@@ -192,7 +192,7 @@ flowchart LR
 
 ## 📊 Performance
 
-<sub>Measured with the Android app on a mid-range Android phone.</sub>
+<sub>Measured with the Android app on a Samsung SM-A176B (mid-range), on recorded Istanbul traffic clips.</sub>
 
 | Metric | Value |
 |---|---|
@@ -200,8 +200,8 @@ flowchart LR
 | Detection latency | ~60 ms (2 threads, INT8) |
 | Detection rate | ~10–15 Hz (fewer runs on an empty road to save battery) |
 | Recording | 1080×1920, ~18 Mbps, AAC audio |
-| RAM | ~140 MB |
-| APK size | ~57 MB (arm64-v8a + armeabi-v7a) |
+| RAM | ~150–180 MB, stable over time |
+| APK size | ~45 MB (arm64-v8a + armeabi-v7a) |
 
 ## 📥 Install
 
@@ -247,7 +247,10 @@ All source files sit in the repository root for easy browsing:
 | `VehicleTracker.kt` | Alpha-beta tracker, latency lead, MOVING / STOPPED |
 | `YoloDetector.kt` | ONNX Runtime detector with aspect-aware input |
 | `HudRenderer.kt` | HUD drawing shared by screen and video |
-| `PlateOcr.kt` | Plate OCR and format validation |
+| `PlateOcr.kt` · `plate_ocr.onnx` | Plate OCR (same ONNX model as the iPhone app) |
+| `PlateRules.kt` | Turkish plate format validation and per-vehicle voting |
+| `CameraShake.kt` | Hand-shake compensation: boxes follow the camera between detections |
+| `PlateLogger.kt` | Plate log (CSV + photo), deleted automatically within 24 h |
 | `ControlsView.kt` | REC / STOP / SAVE, zoom, quality, language |
 | `yolov8n_int8.onnx` · `plate_int8.onnx` | INT8 models |
 | `strings_en.xml` · `strings_tr.xml` | UI texts |
@@ -277,7 +280,7 @@ adb shell am start -n com.trafficai.lpr/.MainActivity \
 adb logcat -s TrafficAI
 ```
 
-It replays a video through the real detection, tracking and warning pipeline, with realistic latency. It then prints a `TRACKTEST` summary (IDs, warnings, lights, ego-motion). `dump` writes HUD frames for GIFs.
+It replays a video through the real detection, tracking and warning pipeline, with realistic latency (Android 9+). It then prints a `TRACKTEST` summary (IDs, warnings, lights, ego-motion). `dump` writes HUD frames for GIFs.
 
 </details>
 
@@ -316,6 +319,14 @@ It should not be. TrafficAI estimates your own motion from the background. If yo
 ## 🔒 Privacy
 
 All detection, tracking and plate reading happen **on the phone**. Camera frames and videos are never uploaded. Videos stay in the app until you press SAVE.
+
+## 🚧 Limitations
+
+- **Single camera, no calibration.** Distance and the closing-vehicle warning come from how fast a box grows in the image (warning above 0.6/s, about 1.7 s to contact). Phone angle, mount height and zoom change the result; there is no radar or lidar.
+- **False alarms.** On our test clips the closing-vehicle warning fired on 0 frames in normal traffic and on 21 frames in a shaky, handheld walking video. This is a small set of clips, not a benchmark.
+- **No precision/recall yet.** Detection, STOP sign, traffic light and plate OCR accuracy have not been measured on a labeled dataset. Night, rain and glare are untested.
+- **Plates.** Turkish formats only. A plate can be misread now and then, so the same car may appear twice in the plate log. The plate log is on Android only.
+- **MOVING / STOPPED** is relative while you drive: a car moving with you can read as STOPPED. A fix needs your own speed (GPS).
 
 ## ⚠️ Disclaimer
 
@@ -358,7 +369,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Kayıt:** HUD'u videonun içine işlenmiş, sesli 1080p video.
 - **Hız:** YOLOv8n INT8 (ONNX Runtime) ile 30 FPS önizleme ve tespit başına ~60 ms (Android).
 - **Takip:** Gecikme telafisi sayesinde kutular nesnenin tam üstünde durur.
-- **Akıllı:** Aracının hareket edip etmediğini bilir; HAREKETLI / DURUYOR etiketi doğru kalır.
+- **Akıllı:** Aracının hareket edip etmediğini bilir; sürerken HAREKETLI / DURUYOR etiketi sana göre (göreli) verilir.
 - **Uyarılar:** şeridindeki yaya, yoldaki hayvan ve hızla yaklaşan araç.
 - **Kurulum:** APK'yı [Releases](../../releases/latest) sayfasından indir. Android 8.0+ gerekir, kamera ve mikrofon izni verilmelidir.
 - **Gizlilik:** Tüm analiz cihazda yapılır, hiçbir görüntü yüklenmez.
@@ -380,7 +391,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **录制：** 带声音的 1080p 视频，HUD 直接绘制到视频中。
 - **性能：** YOLOv8n INT8 (ONNX Runtime)，预览 30 FPS，每次检测约 60 ms。
 - **跟踪：** 带延迟补偿，检测框紧贴目标。
-- **智能：** 能判断自车是否在行驶，MOVING / STOPPED 标签更准确。
+- **智能：** 能判断自车是否在行驶；行驶时 MOVING / STOPPED 标签是相对于自车的。
 - **警告：** 本车道行人、路上的动物以及快速接近的车辆。
 - **安装：** 从 [Releases](../../releases/latest) 下载 APK。需要 Android 8.0+，并授予相机和麦克风权限。
 - **隐私：** 所有分析都在手机本地完成，不上传任何画面。
@@ -402,7 +413,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **रिकॉर्डिंग:** आवाज़ के साथ 1080p वीडियो, जिसमें HUD सीधे वीडियो में बनता है।
 - **प्रदर्शन:** YOLOv8n INT8 (ONNX Runtime) के साथ 30 FPS प्रीव्यू और हर पहचान लगभग 60 ms।
 - **ट्रैकिंग:** लेटेंसी की भरपाई के कारण बॉक्स वस्तु पर टिका रहता है।
-- **स्मार्ट:** ऐप जानता है कि आपकी गाड़ी चल रही है या नहीं, इसलिए MOVING / STOPPED लेबल सही रहता है।
+- **स्मार्ट:** ऐप जानता है कि आपकी गाड़ी चल रही है या नहीं; गाड़ी चलाते समय MOVING / STOPPED लेबल आपकी गाड़ी के सापेक्ष होता है।
 - **चेतावनियाँ:** आपकी लेन में पैदल यात्री, सड़क पर जानवर और तेज़ी से पास आता वाहन।
 - **इंस्टॉल:** APK [Releases](../../releases/latest) से डाउनलोड करें। Android 8.0+ चाहिए, साथ में कैमरा और माइक्रोफ़ोन की अनुमति।
 - **गोपनीयता:** सारा विश्लेषण फ़ोन पर होता है, कोई तस्वीर अपलोड नहीं होती।
@@ -424,7 +435,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Graba:** vídeo 1080p con audio y el HUD integrado.
 - **Rendimiento:** YOLOv8n INT8 (ONNX Runtime). Vista previa a 30 FPS y ~60 ms por detección.
 - **Seguimiento:** compensa la latencia, así las cajas quedan pegadas al objeto.
-- **Inteligente:** sabe si tu coche se mueve, así que la etiqueta MOVING / STOPPED es fiable.
+- **Inteligente:** sabe si tu coche se mueve; mientras conduces, la etiqueta MOVING / STOPPED es relativa a ti.
 - **Avisos:** peatón en tu carril, animal en la vía y vehículo que se acerca rápido.
 - **Instalación:** descarga el APK desde [Releases](../../releases/latest). Requiere Android 8.0+ y permisos de cámara y micrófono.
 - **Privacidad:** todo el análisis ocurre en el dispositivo y no se sube ninguna imagen.
@@ -446,7 +457,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Enregistre :** vidéo 1080p avec le son et le HUD intégré.
 - **Performances :** YOLOv8n INT8 (ONNX Runtime). Aperçu à 30 FPS et ~60 ms par détection.
 - **Suivi :** la latence est compensée, les cadres restent collés aux objets.
-- **Intelligent :** l'app sait si votre voiture roule, donc l'étiquette MOVING / STOPPED reste juste.
+- **Intelligent :** l'app sait si votre voiture roule ; en roulant, l'étiquette MOVING / STOPPED est relative à vous.
 - **Alertes :** piéton sur votre voie, animal sur la route et véhicule qui se rapproche vite.
 - **Installation :** téléchargez l'APK depuis [Releases](../../releases/latest). Android 8.0+ requis, avec les autorisations caméra et micro.
 - **Confidentialité :** toute l'analyse se fait sur l'appareil et aucune image n'est envoyée.
@@ -470,7 +481,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **التسجيل:** فيديو بدقة 1080p مع الصوت، وواجهة HUD مرسومة داخل الفيديو.
 - **الأداء:** نموذج YOLOv8n بدقة INT8 عبر ONNX Runtime، مع معاينة 30 إطارًا في الثانية ونحو 60 مللي ثانية لكل اكتشاف.
 - **التتبع:** يعوّض التأخير، لذا يبقى المربع ملتصقًا بالجسم.
-- **ذكي:** يعرف ما إذا كانت سيارتك تتحرك، فتبقى تسمية MOVING / STOPPED صحيحة.
+- **ذكي:** يعرف ما إذا كانت سيارتك تتحرك؛ أثناء القيادة تكون تسمية MOVING / STOPPED نسبية إلى سيارتك.
 - **التحذيرات:** مشاة في مسارك، حيوان على الطريق، ومركبة تقترب بسرعة.
 - **التثبيت:** نزّل ملف APK من [Releases](../../releases/latest). يتطلب Android 8.0 أو أحدث، مع إذن الكاميرا والميكروفون.
 - **الخصوصية:** كل التحليل يتم على الجهاز ولا تُرفع أي صورة.
@@ -494,7 +505,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Grava:** vídeo 1080p com áudio e o HUD já embutido.
 - **Desempenho:** YOLOv8n INT8 (ONNX Runtime). Prévia a 30 FPS e ~60 ms por detecção.
 - **Rastreamento:** compensa a latência, então as caixas ficam grudadas no objeto.
-- **Inteligente:** sabe se o seu carro está em movimento, então o rótulo MOVING / STOPPED fica correto.
+- **Inteligente:** sabe se o seu carro está em movimento; enquanto você dirige, o rótulo MOVING / STOPPED é relativo a você.
 - **Alertas:** pedestre na sua faixa, animal na pista e veículo se aproximando rápido.
 - **Instalação:** baixe o APK em [Releases](../../releases/latest). Requer Android 8.0+ e permissões de câmera e microfone.
 - **Privacidade:** toda a análise acontece no aparelho e nenhuma imagem é enviada.
@@ -516,7 +527,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Запись:** видео 1080p со звуком, HUD встроен прямо в видео.
 - **Производительность:** YOLOv8n INT8 (ONNX Runtime). Превью 30 FPS и ~60 мс на одно распознавание.
 - **Трекинг:** компенсирует задержку, поэтому рамки не отстают от объектов.
-- **Умная логика:** знает, едет ли ваш автомобиль, поэтому метка MOVING / STOPPED остаётся верной.
+- **Умная логика:** знает, едет ли ваш автомобиль; во время движения метка MOVING / STOPPED указывается относительно вас.
 - **Предупреждения:** пешеход на вашей полосе, животное на дороге и быстро приближающийся автомобиль.
 - **Установка:** скачайте APK в [Releases](../../releases/latest). Нужны Android 8.0+ и разрешения на камеру и микрофон.
 - **Конфиденциальность:** весь анализ выполняется на устройстве, изображения никуда не загружаются.
@@ -538,7 +549,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Aufnahme:** 1080p-Video mit Ton, das HUD ist direkt im Video.
 - **Leistung:** YOLOv8n INT8 (ONNX Runtime). 30 FPS Vorschau und ~60 ms pro Erkennung.
 - **Tracking:** gleicht die Latenz aus, damit die Boxen am Objekt bleiben.
-- **Intelligent:** erkennt, ob dein Auto fährt, damit das Label MOVING / STOPPED stimmt.
+- **Intelligent:** erkennt, ob dein Auto fährt; während der Fahrt gilt das Label MOVING / STOPPED relativ zu dir.
 - **Warnungen:** Fußgänger in deiner Spur, Tier auf der Straße und schnell näherkommendes Fahrzeug.
 - **Installation:** APK unter [Releases](../../releases/latest) herunterladen. Benötigt Android 8.0+ sowie Kamera- und Mikrofonberechtigung.
 - **Datenschutz:** Die gesamte Analyse läuft auf dem Gerät, es werden keine Bilder hochgeladen.
@@ -560,7 +571,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **録画：** 音声付きの 1080p 動画。HUD は動画に直接描き込まれます。
 - **性能：** YOLOv8n INT8 (ONNX Runtime)。プレビュー 30 FPS、1 回の検出は約 60 ms。
 - **追跡：** 遅延を補正するため、枠が対象に吸い付くように追従します。
-- **スマート：** 自車が走行中かどうかを判断し、MOVING / STOPPED を正しく表示します。
+- **スマート：** 自車が走行中かどうかを判断します。走行中の MOVING / STOPPED は自車に対する相対的な表示です。
 - **警告：** 自車線の歩行者、路上の動物、急接近する車両。
 - **インストール：** [Releases](../../releases/latest) から APK をダウンロード。Android 8.0 以上と、カメラ・マイクの権限が必要です。
 - **プライバシー：** 解析はすべて端末内で行われ、画像はアップロードされません。

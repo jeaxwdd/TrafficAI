@@ -93,7 +93,7 @@ Most "dashcam AI" projects need a laptop GPU or send video to the cloud. **Traff
 </td>
 <td width="50%" valign="top">
 
-🚗 **Ego-motion aware.** It knows whether *your* car is moving and judges MOVING / STOPPED relative to you while you drive (see [Limitations](#-limitations)).
+🚗 **Ego-motion aware.** Tap **GPS** to show your speed on the HUD (and in the video). With GPS on, each car's own speed is worked out from yours, so MOVING / STOPPED is right while you drive too (see [Limitations](#-limitations)).
 
 🏍️ **Rider-aware.** A rider and the motorcycle share one box, and the rider is never flagged as a pedestrian.
 
@@ -219,7 +219,7 @@ The web app is a JavaScript port of the Android app (ONNX Runtime Web), and its 
 
 1. Download the APK from **[Releases](../../releases/latest)**.
 2. Open it on your phone and allow *Install unknown apps* if asked.
-3. Grant **Camera** (required) and **Microphone** (for audio in videos).
+3. Grant **Camera**, **Location** (both required: the app does not open without them) and **Microphone** (for audio in videos).
 
 Requirements: Android 8.0+ (API 26), ARM64 or ARMv7 phone.
 
@@ -232,10 +232,43 @@ Requirements: Android 8.0+ (API 26), ARM64 or ARMv7 phone.
 | **SAVE** | Android: copies the video to `Movies/TrafficAI`. iPhone: opens the share sheet, pick **Save Video** for Photos. While recording, it stops the recording and saves it. |
 | **− / +** | Zoom |
 | Top-right chip | Pick video quality and FPS; **About & licenses** at the bottom of the menu |
+| **GPS** | Your speed in km/h at the top left, and accurate MOVING / STOPPED (green when on) |
 | **TR / EN** | Switch the language |
 | **▾** | Hide the controls |
 
 Mount the phone on the windshield in portrait or landscape.
+
+### 🌍 Country settings
+
+Location permission is required: without it the app does not open. Every launch the app finds the country you are in **on the phone** (built-in Natural Earth borders, no internet, no map service), deletes the old one and keeps only the new country code. Until the location arrives it uses the SIM / phone-language country.
+
+| Setting | Turkey | Elsewhere |
+|---|---|---|
+| Plate reading | Turkish format check | Exact national format in 42 European countries (below); generic check elsewhere: 4–10 letters and digits with both. Always needs 2 consistent reads |
+| Speed unit | km/h | mph in the US, UK, Liberia and US/UK territories; km/h elsewhere |
+| Language (if you never pressed TR/EN) | Turkish | English |
+
+**European plates.** With the country known, the plate text must match that country's format, and the country strip letters (D, F, NL, …) are dropped. Letter/digit mix-ups (O/0, I/1, B/8, S/5, Z/2, G/6) are corrected only where the format says a letter or a digit must be, at most 1 fix for 6–7 characters and 2 for 8+, never for short reads, so a sign or sticker is not turned into a plate.
+
+Germany, Austria, Switzerland, Liechtenstein, France, Italy, San Marino, Spain, Portugal, Netherlands, Belgium, Luxembourg, UK, Ireland, Denmark, Norway, Sweden, Finland, Iceland, Poland, Czechia, Slovakia, Hungary, Slovenia, Croatia, Romania, Bulgaria, Greece, Cyprus, Malta, Estonia, Latvia, Lithuania, Serbia, Bosnia, Montenegro, North Macedonia, Albania, Kosovo, Moldova, Ukraine, Belarus.
+
+Tested on real car photos from Wikimedia Commons: all 73 current plates from 21 countries read correctly, 0 wrong; of 52 other reads (signs, stickers, old and special plates) 10 were accepted as plates instead of 38 with the generic check.
+
+### 🛰️ With and without GPS
+
+GPS speed is on by default (tap **GPS** to turn it off). Without a GPS fix everything still works. Your real speed makes some things more accurate:
+
+| | GPS off | GPS on |
+|---|---|---|
+| Your speed | — | km/h at the top left, also in the video |
+| MOVING / STOPPED while you drive | Guessed from the background; a car moving with you can read as STOPPED | Each car's own speed is worked out from yours: parked cars STOPPED, traffic MOVING |
+| Other cars' speed | — | `MOVING ~40 KM/H` under the label, rounded to 5 km/h (an estimate: distance comes from the box size) |
+| Are *you* moving? (lane bending, labels) | Guessed from the background | From the GPS: go above 7 km/h, stop below 3.6 km/h |
+| Bus / truck distance | 2.5 m wide from behind (was 1.8 m, read 30% too close) | same |
+| **Following distance** | — | Above 30 km/h: `FOLLOWING TOO CLOSE // 1.2 S` when the time gap to the car ahead in your lane stays under 2 s (the 2-second rule) for 2 s; off again above 2.5 s |
+| **Tunnel** (GPS lost) | — | The last speed is kept while the image shows you still moving and falls to 0 when it shows you stopped; shown dimmed as `~50 KM/H // NO GPS // ESTIMATED`, for up to 2 min |
+
+**How the speed is read.** The speed is the GPS chip's own Doppler measurement, which is more accurate than measuring distance between fixes. Raw GPS is used, not the smoothed "fused" location, and as many fixes as the chip gives (1–10 per second). A fix is about 0.5–1 s old when it arrives, so its age is made up for with the measured acceleration. A speed the chip itself is not sure of (indoors, weak signal) reads 0 instead of a false 3–20 km/h. Indoors, where the GPS gets no fix, the phone's own network location (on the phone, no internet used by the app) shows 0 while the camera is still, instead of searching forever; at rest 0 stays on screen even when the phone sends no new fixes. In a tunnel the speed is estimated as above; after 2 min without GPS the app falls back to the GPS-off behaviour.
 
 ## 📁 Files
 
@@ -245,13 +278,15 @@ All source files sit in the repository root for easy browsing:
 |---|---|
 | `MainActivity.kt` | Camera, detection loop, rules, warnings, recording |
 | `VehicleTracker.kt` | Alpha-beta tracker, latency lead, MOVING / STOPPED |
+| `MotionRules.kt` | MOVING / STOPPED, other cars' speed, tunnel speed, following distance |
+| `Country.kt` · `countries.json` | Offline country lookup and per-country settings |
 | `YoloDetector.kt` | ONNX Runtime detector with aspect-aware input |
 | `HudRenderer.kt` | HUD drawing shared by screen and video |
 | `PlateOcr.kt` · `plate_ocr.onnx` | Plate OCR (same ONNX model as the iPhone app) |
-| `PlateRules.kt` | Turkish plate format validation and per-vehicle voting |
+| `PlateRules.kt` | Plate format validation (Turkey + 42 European countries) and per-vehicle voting |
 | `CameraShake.kt` | Hand-shake compensation: boxes follow the camera between detections |
 | `PlateLogger.kt` | Plate log (CSV + photo), deleted automatically within 24 h |
-| `ControlsView.kt` | REC / STOP / SAVE, zoom, quality, language |
+| `ControlsView.kt` | REC / STOP / SAVE, zoom, quality, GPS, language |
 | `yolov8n_int8.onnx` · `plate_int8.onnx` | INT8 models |
 | `strings_en.xml` · `strings_tr.xml` | UI texts |
 | **`TrafficAI-source.zip`** | The same project in the standard Android Gradle layout, ready to build |
@@ -303,7 +338,7 @@ On Android, briefly. Every confirmed plate (read the same way at least twice) is
 
 <details><summary><b>Which plates can it read?</b></summary>
 
-Plate detection works on any plate. Text validation is tuned for the Turkish format today; EU and US formats are on the roadmap.
+Plate detection works on any plate. The text is checked against the exact format of the country you are in: Turkey and 42 European countries (see [Country settings](#-country-settings)). Elsewhere a generic check is used. Diplomatic, military, temporary and most special plates are not read.
 </details>
 
 <details><summary><b>Will it drain my battery?</b></summary>
@@ -313,20 +348,23 @@ Detection slows down automatically when the road is empty, and the ONNX threads 
 
 <details><summary><b>Why is the label MOVING when the car is parked?</b></summary>
 
-It should not be. TrafficAI estimates your own motion from the background. If you see this, please open an issue with a short clip.
+Without GPS, TrafficAI guesses your own motion from the background, and busy traffic can fool it. Tap **GPS**: with your real speed the label is worked out per car. If it is still wrong with GPS on, please open an issue with a short clip.
 </details>
 
 ## 🔒 Privacy
 
-All detection, tracking and plate reading happen **on the phone**. Camera frames and videos are never uploaded. Videos stay in the app until you press SAVE.
+All detection, tracking and plate reading happen **on the phone**. Camera frames and videos are never uploaded. Videos stay in the app until you press SAVE. Location is used for your speed and to find your country on the phone: it is never sent anywhere, the position is never stored, only the country code (replaced every launch). GPS stops when the app goes to the background.
 
 ## 🚧 Limitations
 
 - **Single camera, no calibration.** Distance and the closing-vehicle warning come from how fast a box grows in the image (warning above 0.6/s, about 1.7 s to contact). Phone angle, mount height and zoom change the result; there is no radar or lidar.
 - **False alarms.** On our test clips the closing-vehicle warning fired on 0 frames in normal traffic and on 21 frames in a shaky, handheld walking video. This is a small set of clips, not a benchmark.
 - **No precision/recall yet.** Detection, STOP sign, traffic light and plate OCR accuracy have not been measured on a labeled dataset. Night, rain and glare are untested.
-- **Plates.** Turkish formats only. A plate can be misread now and then, so the same car may appear twice in the plate log. The plate log is on Android only.
-- **MOVING / STOPPED** is relative while you drive: a car moving with you can read as STOPPED. A fix needs your own speed (GPS).
+- **Plates.** Exact format checks for Turkey and 42 European countries; elsewhere a generic check that lets more misreads through. Diplomatic, military, temporary and most special or vanity plates are not read; the OCR has no Cyrillic or Greek-only letters, and umlauts read as plain letters (RÜG → RUG). A plate can be misread now and then, so the same car may appear twice in the plate log. The plate log is on Android only.
+- **Other cars' speed** (GPS on) uses the estimated distance, so treat it as a rough figure (±25%), not a speed measurement.
+- **Following distance and tunnel speed** are estimates: the distance to the car ahead comes from its box size (±25%), and in a tunnel the speed is held from the last fix, so slowing down inside a tunnel shows late.
+- **Country** comes from simplified borders (~1 km): right at a border it can pick the neighbour.
+- **MOVING / STOPPED** needs **GPS** to be reliable while you drive; without it, a car moving with you can read as STOPPED. With GPS, the label uses the estimated distance, so a car very far away (or a wrong distance guess) can still be off. Indoors and in tunnels there is no usable GPS speed.
 
 ## ⚠️ Disclaimer
 
@@ -337,10 +375,12 @@ TrafficAI is a research and driver-awareness project, **not a certified safety s
 - [x] Vehicles, plates, pedestrians, motorcycles, lights, STOP signs, animals
 - [x] Latency-compensated tracking and ego-motion
 - [x] Aspect-aware model input for longer range
+- [x] GPS speed overlay and GPS-based MOVING / STOPPED
+- [x] Following-distance warning, tunnel speed, per-country settings
 - [ ] Speed-limit sign reading
 - [ ] Lane-departure warning
-- [ ] GPS speed overlay
-- [ ] More plate formats (EU, US)
+- [x] European plate formats (42 countries)
+- [ ] More plate formats (US, Middle East)
 
 ## 🤝 Contributing
 
@@ -369,10 +409,12 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Kayıt:** HUD'u videonun içine işlenmiş, sesli 1080p video.
 - **Hız:** YOLOv8n INT8 (ONNX Runtime) ile 30 FPS önizleme ve tespit başına ~60 ms (Android).
 - **Takip:** Gecikme telafisi sayesinde kutular nesnenin tam üstünde durur.
-- **Akıllı:** Aracının hareket edip etmediğini bilir; sürerken HAREKETLI / DURUYOR etiketi sana göre (göreli) verilir.
+- **Akıllı:** GPS olmadan da her şey çalışır. **GPS** tuşuyla hızın ekranda (ve videoda) görünür; GPS açıkken her aracın kendi hızı senin hızından hesaplanır: HAREKETLI / DURUYOR sürerken de doğru olur ve hareketli araçların tahmini hızı (`~40 KM/SA`, 5 km/sa'e yuvarlı) etiketin altında yazar. Konum yalnızca hız için kullanılır, saklanmaz ve gönderilmez.
 - **Uyarılar:** şeridindeki yaya, yoldaki hayvan ve hızla yaklaşan araç.
-- **Kurulum:** APK'yı [Releases](../../releases/latest) sayfasından indir. Android 8.0+ gerekir, kamera ve mikrofon izni verilmelidir.
-- **Gizlilik:** Tüm analiz cihazda yapılır, hiçbir görüntü yüklenmez.
+- **Ülke ayarları:** Konum izni zorunludur, verilmezse uygulama açılmaz. Her girişte bulunduğun ülke telefonun içinde bulunur (internet yok), eskisi silinir, yalnızca ülke kodu saklanır. Türkiye'de TR plaka kuralı ve km/sa; 42 Avrupa ülkesinde (Almanya, Fransa, İtalya, İspanya, Hollanda, İngiltere, Polonya, Yunanistan, Bulgaristan…) o ülkenin plaka formatı, diğer ülkelerde genel plaka kuralı, ABD/İngiltere'de mph, dil seçmediysen İngilizce.
+- **Takip mesafesi ve tünel:** 30 km/sa üstünde öndeki araçla aran 2 saniyenin altına inerse uyarı verir. Tünelde GPS kesilince son hız, görüntü hâlâ hareket ediyorsa korunur (`~50 KM/SA // GPS YOK // TAHMINI`).
+- **Kurulum:** APK'yı [Releases](../../releases/latest) sayfasından indir. Android 8.0+ gerekir, kamera ve konum izni zorunlu, mikrofon izni ses için.
+- **Gizlilik:** Tüm analiz cihazda yapılır, hiçbir görüntü yüklenmez. Konum hiçbir yere gönderilmez; yalnızca ülke kodu saklanır.
 - **Uyarı:** Sertifikalı bir güvenlik sistemi değildir; sürerken telefonu kullanma.
 - **Lisans:** GNU AGPL-3.0.
 
@@ -391,7 +433,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **录制：** 带声音的 1080p 视频，HUD 直接绘制到视频中。
 - **性能：** YOLOv8n INT8 (ONNX Runtime)，预览 30 FPS，每次检测约 60 ms。
 - **跟踪：** 带延迟补偿，检测框紧贴目标。
-- **智能：** 能判断自车是否在行驶；行驶时 MOVING / STOPPED 标签是相对于自车的。
+- **智能：** 点按 **GPS** 显示车速；开启 GPS 后，行驶中的 MOVING / STOPPED 也准确，并显示其他车辆的估计速度。位置仅用于车速，不保存、不上传。 需要位置权限（否则无法打开）：每次启动在手机上离线识别所在国家，只保存国家代码；按国家调整车牌规则、速度单位和语言。车距过近（低于 2 秒）会提醒；隧道中 GPS 中断时估算车速。
 - **警告：** 本车道行人、路上的动物以及快速接近的车辆。
 - **安装：** 从 [Releases](../../releases/latest) 下载 APK。需要 Android 8.0+，并授予相机和麦克风权限。
 - **隐私：** 所有分析都在手机本地完成，不上传任何画面。
@@ -413,7 +455,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **रिकॉर्डिंग:** आवाज़ के साथ 1080p वीडियो, जिसमें HUD सीधे वीडियो में बनता है।
 - **प्रदर्शन:** YOLOv8n INT8 (ONNX Runtime) के साथ 30 FPS प्रीव्यू और हर पहचान लगभग 60 ms।
 - **ट्रैकिंग:** लेटेंसी की भरपाई के कारण बॉक्स वस्तु पर टिका रहता है।
-- **स्मार्ट:** ऐप जानता है कि आपकी गाड़ी चल रही है या नहीं; गाड़ी चलाते समय MOVING / STOPPED लेबल आपकी गाड़ी के सापेक्ष होता है।
+- **स्मार्ट:** **GPS** दबाएँ तो आपकी गति दिखती है; GPS चालू होने पर गाड़ी चलाते समय भी MOVING / STOPPED सही रहता है और दूसरी गाड़ियों की अनुमानित गति दिखती है। लोकेशन सिर्फ़ गति के लिए है, न सहेजी जाती है न भेजी जाती है। लोकेशन अनुमति ज़रूरी है (इसके बिना ऐप नहीं खुलता): हर बार फ़ोन पर ही देश पहचाना जाता है, सिर्फ़ देश कोड सहेजा जाता है; प्लेट नियम, गति इकाई और भाषा देश के अनुसार। आगे वाली गाड़ी से 2 सेकंड से कम दूरी पर चेतावनी; सुरंग में GPS न होने पर गति का अनुमान।
 - **चेतावनियाँ:** आपकी लेन में पैदल यात्री, सड़क पर जानवर और तेज़ी से पास आता वाहन।
 - **इंस्टॉल:** APK [Releases](../../releases/latest) से डाउनलोड करें। Android 8.0+ चाहिए, साथ में कैमरा और माइक्रोफ़ोन की अनुमति।
 - **गोपनीयता:** सारा विश्लेषण फ़ोन पर होता है, कोई तस्वीर अपलोड नहीं होती।
@@ -435,7 +477,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Graba:** vídeo 1080p con audio y el HUD integrado.
 - **Rendimiento:** YOLOv8n INT8 (ONNX Runtime). Vista previa a 30 FPS y ~60 ms por detección.
 - **Seguimiento:** compensa la latencia, así las cajas quedan pegadas al objeto.
-- **Inteligente:** sabe si tu coche se mueve; mientras conduces, la etiqueta MOVING / STOPPED es relativa a ti.
+- **Inteligente:** pulsa **GPS** para ver tu velocidad; con GPS, MOVING / STOPPED es correcto también mientras conduces y se muestra la velocidad estimada de los demás coches. La ubicación solo se usa para la velocidad: no se guarda ni se envía. El permiso de ubicación es obligatorio: en cada inicio detecta el país en el teléfono (sin internet), guarda solo el código del país y ajusta matrículas, unidad de velocidad e idioma. Avisa si vas a menos de 2 s del coche de delante y estima la velocidad en túneles.
 - **Avisos:** peatón en tu carril, animal en la vía y vehículo que se acerca rápido.
 - **Instalación:** descarga el APK desde [Releases](../../releases/latest). Requiere Android 8.0+ y permisos de cámara y micrófono.
 - **Privacidad:** todo el análisis ocurre en el dispositivo y no se sube ninguna imagen.
@@ -457,7 +499,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Enregistre :** vidéo 1080p avec le son et le HUD intégré.
 - **Performances :** YOLOv8n INT8 (ONNX Runtime). Aperçu à 30 FPS et ~60 ms par détection.
 - **Suivi :** la latence est compensée, les cadres restent collés aux objets.
-- **Intelligent :** l'app sait si votre voiture roule ; en roulant, l'étiquette MOVING / STOPPED est relative à vous.
+- **Intelligent :** touchez **GPS** pour afficher votre vitesse ; avec le GPS, MOVING / STOPPED reste juste en roulant et la vitesse estimée des autres voitures s'affiche. La position sert uniquement à la vitesse : ni stockée ni envoyée. L'autorisation de localisation est obligatoire : à chaque lancement, le pays est détecté sur le téléphone (sans internet), seul le code pays est conservé ; plaques, unité de vitesse et langue suivent le pays. Alerte si vous suivez à moins de 2 s et vitesse estimée dans les tunnels.
 - **Alertes :** piéton sur votre voie, animal sur la route et véhicule qui se rapproche vite.
 - **Installation :** téléchargez l'APK depuis [Releases](../../releases/latest). Android 8.0+ requis, avec les autorisations caméra et micro.
 - **Confidentialité :** toute l'analyse se fait sur l'appareil et aucune image n'est envoyée.
@@ -481,7 +523,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **التسجيل:** فيديو بدقة 1080p مع الصوت، وواجهة HUD مرسومة داخل الفيديو.
 - **الأداء:** نموذج YOLOv8n بدقة INT8 عبر ONNX Runtime، مع معاينة 30 إطارًا في الثانية ونحو 60 مللي ثانية لكل اكتشاف.
 - **التتبع:** يعوّض التأخير، لذا يبقى المربع ملتصقًا بالجسم.
-- **ذكي:** يعرف ما إذا كانت سيارتك تتحرك؛ أثناء القيادة تكون تسمية MOVING / STOPPED نسبية إلى سيارتك.
+- **ذكي:** اضغط **GPS** لعرض سرعتك؛ مع GPS تبقى تسمية MOVING / STOPPED صحيحة أثناء القيادة وتظهر السرعة التقديرية للسيارات الأخرى. يُستخدم الموقع للسرعة فقط، ولا يُحفظ ولا يُرسل. إذن الموقع إلزامي: عند كل تشغيل يُحدَّد البلد على الهاتف دون إنترنت ويُحفظ رمز البلد فقط؛ تتبع قواعد اللوحات ووحدة السرعة واللغة البلد. تنبيه عند مسافة أقل من ثانيتين عن السيارة الأمامية وتقدير السرعة في الأنفاق.
 - **التحذيرات:** مشاة في مسارك، حيوان على الطريق، ومركبة تقترب بسرعة.
 - **التثبيت:** نزّل ملف APK من [Releases](../../releases/latest). يتطلب Android 8.0 أو أحدث، مع إذن الكاميرا والميكروفون.
 - **الخصوصية:** كل التحليل يتم على الجهاز ولا تُرفع أي صورة.
@@ -505,7 +547,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Grava:** vídeo 1080p com áudio e o HUD já embutido.
 - **Desempenho:** YOLOv8n INT8 (ONNX Runtime). Prévia a 30 FPS e ~60 ms por detecção.
 - **Rastreamento:** compensa a latência, então as caixas ficam grudadas no objeto.
-- **Inteligente:** sabe se o seu carro está em movimento; enquanto você dirige, o rótulo MOVING / STOPPED é relativo a você.
+- **Inteligente:** toque em **GPS** para ver sua velocidade; com GPS, MOVING / STOPPED fica correto também enquanto você dirige e a velocidade estimada dos outros carros aparece. A localização é usada só para a velocidade: não é salva nem enviada. A permissão de localização é obrigatória: a cada abertura o país é detectado no telefone (sem internet) e só o código do país é guardado; placas, unidade de velocidade e idioma seguem o país. Alerta de distância abaixo de 2 s e velocidade estimada em túneis.
 - **Alertas:** pedestre na sua faixa, animal na pista e veículo se aproximando rápido.
 - **Instalação:** baixe o APK em [Releases](../../releases/latest). Requer Android 8.0+ e permissões de câmera e microfone.
 - **Privacidade:** toda a análise acontece no aparelho e nenhuma imagem é enviada.
@@ -527,7 +569,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Запись:** видео 1080p со звуком, HUD встроен прямо в видео.
 - **Производительность:** YOLOv8n INT8 (ONNX Runtime). Превью 30 FPS и ~60 мс на одно распознавание.
 - **Трекинг:** компенсирует задержку, поэтому рамки не отстают от объектов.
-- **Умная логика:** знает, едет ли ваш автомобиль; во время движения метка MOVING / STOPPED указывается относительно вас.
+- **Умная логика:** нажмите **GPS**, чтобы видеть свою скорость; с GPS метка MOVING / STOPPED верна и во время движения, а также показывается примерная скорость других машин. Геопозиция нужна только для скорости: не сохраняется и не отправляется. Доступ к геопозиции обязателен: при каждом запуске страна определяется на телефоне (без интернета), сохраняется только её код; номера, единицы скорости и язык настраиваются по стране. Предупреждение о дистанции меньше 2 с и оценка скорости в туннелях.
 - **Предупреждения:** пешеход на вашей полосе, животное на дороге и быстро приближающийся автомобиль.
 - **Установка:** скачайте APK в [Releases](../../releases/latest). Нужны Android 8.0+ и разрешения на камеру и микрофон.
 - **Конфиденциальность:** весь анализ выполняется на устройстве, изображения никуда не загружаются.
@@ -549,7 +591,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **Aufnahme:** 1080p-Video mit Ton, das HUD ist direkt im Video.
 - **Leistung:** YOLOv8n INT8 (ONNX Runtime). 30 FPS Vorschau und ~60 ms pro Erkennung.
 - **Tracking:** gleicht die Latenz aus, damit die Boxen am Objekt bleiben.
-- **Intelligent:** erkennt, ob dein Auto fährt; während der Fahrt gilt das Label MOVING / STOPPED relativ zu dir.
+- **Intelligent:** Tippe auf **GPS**, um deine Geschwindigkeit zu sehen; mit GPS stimmt MOVING / STOPPED auch während der Fahrt, und die geschätzte Geschwindigkeit anderer Autos wird angezeigt. Der Standort dient nur der Geschwindigkeit: nicht gespeichert, nicht gesendet. Standortzugriff ist Pflicht: Bei jedem Start wird das Land auf dem Handy erkannt (ohne Internet), nur der Ländercode wird gespeichert; Kennzeichen, Tempo-Einheit und Sprache folgen dem Land. Warnung bei weniger als 2 s Abstand und geschätzte Geschwindigkeit im Tunnel.
 - **Warnungen:** Fußgänger in deiner Spur, Tier auf der Straße und schnell näherkommendes Fahrzeug.
 - **Installation:** APK unter [Releases](../../releases/latest) herunterladen. Benötigt Android 8.0+ sowie Kamera- und Mikrofonberechtigung.
 - **Datenschutz:** Die gesamte Analyse läuft auf dem Gerät, es werden keine Bilder hochgeladen.
@@ -571,7 +613,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 - **録画：** 音声付きの 1080p 動画。HUD は動画に直接描き込まれます。
 - **性能：** YOLOv8n INT8 (ONNX Runtime)。プレビュー 30 FPS、1 回の検出は約 60 ms。
 - **追跡：** 遅延を補正するため、枠が対象に吸い付くように追従します。
-- **スマート：** 自車が走行中かどうかを判断します。走行中の MOVING / STOPPED は自車に対する相対的な表示です。
+- **スマート：** **GPS** をタップすると自車の速度を表示。GPS オン時は走行中も MOVING / STOPPED が正確で、他車の推定速度も表示します。位置情報は速度にのみ使い、保存も送信もしません。 位置情報の許可は必須です。起動のたびに端末上で国を判定し（通信なし）、国コードだけを保存。ナンバー規則・速度単位・言語が国に合わせて変わります。車間 2 秒未満で警告し、トンネル内では速度を推定します。
 - **警告：** 自車線の歩行者、路上の動物、急接近する車両。
 - **インストール：** [Releases](../../releases/latest) から APK をダウンロード。Android 8.0 以上と、カメラ・マイクの権限が必要です。
 - **プライバシー：** 解析はすべて端末内で行われ、画像はアップロードされません。

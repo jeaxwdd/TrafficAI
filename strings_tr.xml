@@ -76,4 +76,21 @@
     <string name="about_source">Kaynak kod</string>
     <string name="about_licenses">Lisanslar</string>
     <string name="about_close">Kapat</string>
+    <string name="btn_gps">GPS</string>
+    <string name="a11y_gps_on">GPS hiz acik, kapatmak icin dokun</string>
+    <string name="a11y_gps_off">GPS hiz kapali, acmak icin dokun</string>
+    <string name="toast_gps_on">GPS acildi // hiz ve HAREKETLI/DURAN GPS ile</string>
+    <string name="toast_gps_off">GPS kapatildi</string>
+    <string name="toast_gps_denied">Konum izni gerekli</string>
+    <string name="toast_gps_disabled">Telefonda konum kapali // ayarlardan ac</string>
+    <string name="hud_kmh">KM/SA</string>
+    <string name="hud_gps_wait">GPS ARANIYOR</string>
+    <string name="hud_mph">MPH</string>
+    <string name="hud_gps_lost">GPS YOK // TAHMINI</string>
+    <string name="hud_headway_warning">TAKIP MESAFESI KISA // %.1f SN</string>
+    <string name="loc_gate_title">Konum izni gerekli</string>
+    <string name="loc_gate_text">TrafficAI konum olmadan acilmaz. Konum; bulundugun ulkeye gore ayarlari (plaka bicimi, hiz birimi, dil) ve GPS hizini belirlemek icin kullanilir. Konum telefondan cikmaz; yalnizca ulke kodu saklanir, her giriste yenilenir.</string>
+    <string name="loc_gate_allow">Izin ver</string>
+    <string name="loc_gate_settings">Ayarlari ac</string>
+    <string name="loc_gate_exit">Cik</string>
 </resources>

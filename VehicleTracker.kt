@@ -29,6 +29,8 @@ class Track(val id: Int) {
     var thumbScore = 0f
     var moving = false
     var distanceM = 0f
+    /** The vehicle's own speed (m/s) from our GPS speed; NaN without GPS. */
+    var speedMs = Float.NaN
     /** The vehicle's sharpest/largest crop; plate reading runs on it. */
     var bestCrop: Bitmap? = null
     var bestScore = 0f
@@ -78,6 +80,11 @@ class VehicleTracker(
 ) {
     /** Whether our own vehicle is moving (from background flow, set from outside). */
     @Volatile var egoMoving = false
+    /** Our own speed from GPS (m/s), NaN when unknown; with it MOVING / STOPPED uses [MotionRules]. */
+    @Volatile var egoSpeed = Float.NaN
+    /** Focal length (frame px, zoom included) and frame center x, for [MotionRules]. */
+    @Volatile var focalPx = 0f
+    @Volatile var frameCx = 0f
     private val tracks = ArrayList<Track>()
     private var nextId = 1
     private val lock = Any()
@@ -239,7 +246,18 @@ class VehicleTracker(
         // Hysteresis: the moving/stopped label must not flicker around the threshold.
         // A box that grows or shrinks (approaching/receding) also counts as moving.
         val ref = maxOf(t.state.width(), 40f)
-        t.moving = if (egoMoving) {
+        val ego = egoSpeed
+        // GPS: the vehicle's own speed (also at a standstill: then it is just its image motion in metres).
+        t.speedMs = if (ego.isNaN() || focalPx <= 0f || t.sizeHist.size < 3 || t.distanceM <= 0.5f) Float.NaN else {
+            val v = MotionRules.ownSpeed(ego, t.growth, t.distanceM, t.vx, t.state.centerX() - frameCx, focalPx)
+            if (t.speedMs.isNaN()) v else t.speedMs * 0.7f + v * 0.3f
+        }
+        t.moving = if (egoMoving && !ego.isNaN() && focalPx > 0f) {
+            // GPS: the vehicle's own speed from our speed, its growth and distance (see MotionRules).
+            // Until the growth and distance are known the label stays as it was.
+            if (t.sizeHist.size < 3 || t.distanceM <= 0.5f) t.moving
+            else MotionRules.movingByGps(t.moving, ego, t.growth, t.distanceM, t.vx, t.state.centerX() - frameCx, focalPx)
+        } else if (egoMoving) {
             // While we move, image velocity is relative: a vehicle moving with us stays in place,
             // a parked vehicle approaches us fast (box grows) and slides to the edge.
             // ponytail: growth threshold only; an oncoming vehicle in the other lane may read as "stopped".

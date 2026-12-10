@@ -26,7 +26,17 @@ data class HudStats(
     /** The vehicle ahead is approaching fast (short time to collision). */
     val fcwWarning: Boolean = false,
     /** A close animal in our path. */
-    val animalWarning: Boolean = false
+    val animalWarning: Boolean = false,
+    /** Own speed from GPS in km/h: -1 = GPS off, NaN = waiting for a fix. */
+    val gpsKmh: Float = -1f,
+    /** No GPS fix (tunnel): [gpsKmh] is estimated from the last fix. */
+    val gpsEstimated: Boolean = false,
+    /** Speeds in mph (country from the location). */
+    val mph: Boolean = false,
+    /** Following too close to the vehicle ahead (time gap under 2 s). */
+    val headwayWarning: Boolean = false,
+    /** Time gap to the vehicle ahead in seconds; NaN without GPS or a vehicle ahead. */
+    val headwayS: Float = Float.NaN
 )
 
 /**
@@ -75,6 +85,8 @@ class HudRenderer(context: Context) {
         objects: List<Track> = emptyList()
     ) {
         drawTopBar(canvas, w, h, stats, recording)
+        speedMph = stats.mph
+        drawSpeed(canvas, w, h, stats.gpsKmh, stats.gpsEstimated)
         for (o in objects) drawObject(canvas, w, h, o, map)
         placedLabels.clear()
         for (t in tracks.sortedByDescending { it.area }) drawTrack(canvas, w, h, t, map)
@@ -82,6 +94,7 @@ class HudRenderer(context: Context) {
             stats.fcwWarning -> drawWarning(canvas, w, h, R.string.hud_fcw_warning)
             stats.pedWarning -> drawWarning(canvas, w, h, R.string.hud_ped_warning)
             stats.animalWarning -> drawWarning(canvas, w, h, R.string.hud_animal_warning)
+            stats.headwayWarning -> drawWarning(canvas, w, h, res.getString(R.string.hud_headway_warning, stats.headwayS))
         }
         if (showHost) {
             drawHostPanel(canvas, w, h, stats)
@@ -160,6 +173,37 @@ class HudRenderer(context: Context) {
         txtBold.textAlign = Paint.Align.LEFT
     }
 
+    /** GPS speed at the top left, under the top bar (also burned into the video). */
+    /** Speeds in mph for this frame (set from the stats in draw). */
+    private var speedMph = false
+    private fun speedText(kmh: Float) = Math.round(if (speedMph) kmh / 1.609344f else kmh)
+    private fun unit() = res.getString(if (speedMph) R.string.hud_mph else R.string.hud_kmh)
+
+    private fun drawSpeed(canvas: Canvas, w: Float, h: Float, kmh: Float, estimated: Boolean) {
+        if (kmh < 0f) return
+        val L = longSide(w, h)
+        val top = if (w > h) h * 0.065f + L * 0.0135f + L * 0.012f else h * 0.072f + L * 0.008f
+        val x = w * 0.022f
+        shadowOn()
+        if (kmh.isNaN()) {
+            txtBold.color = dim
+            txtBold.textSize = L * 0.012f
+            canvas.drawText(res.getString(R.string.hud_gps_wait), x, top + L * 0.014f, txtBold)
+        } else {
+            // Tunnel: estimated speed, dimmed with "~" and a "no GPS" note under it.
+            txtBold.color = if (estimated) dim else white
+            txtBold.textSize = L * 0.034f
+            val num = (if (estimated) "~" else "") + speedText(kmh)
+            canvas.drawText(num, x, top + L * 0.030f, txtBold)
+            val nx = x + txtBold.measureText(num) + L * 0.006f
+            txt.color = dim
+            txt.textSize = L * 0.011f
+            canvas.drawText(unit(), nx, top + L * 0.030f, txt)
+            if (estimated) canvas.drawText(res.getString(R.string.hud_gps_lost), x, top + L * 0.046f, txt)
+        }
+        shadowOff()
+    }
+
     private fun drawTrack(canvas: Canvas, w: Float, h: Float, t: Track, map: (RectF) -> RectF) {
         // A very close vehicle's box went off screen: it is clipped to the visible area
         // (corners and label always stay on screen).
@@ -207,7 +251,10 @@ class HudRenderer(context: Context) {
             val size = txt.textSize
             txt.textSize = fs2
             txt.color = 0xB3FFFFFF.toInt()
-            canvas.drawText(res.getString(if (t.moving) R.string.hud_moving else R.string.hud_stopped), dx + dotR * 2.2f, sy, txt)
+            var state = res.getString(if (t.moving) R.string.hud_moving else R.string.hud_stopped)
+            // GPS: its own speed, rounded to 5 km/h (the distance estimate is only ~±25%).
+            if (t.moving && !t.speedMs.isNaN()) state += "  ~" + Math.round(speedText(t.speedMs * 3.6f) / 5f) * 5 + " " + unit()
+            canvas.drawText(state, dx + dotR * 2.2f, sy, txt)
             txt.textSize = size
             r.bottom = sy + 2f * d
         }
@@ -311,10 +358,11 @@ class HudRenderer(context: Context) {
 
 
     /** Pedestrian in our path: blinking red warning banner in the middle of the screen. */
-    private fun drawWarning(canvas: Canvas, w: Float, h: Float, textRes: Int) {
+    private fun drawWarning(canvas: Canvas, w: Float, h: Float, textRes: Int) = drawWarning(canvas, w, h, res.getString(textRes))
+
+    private fun drawWarning(canvas: Canvas, w: Float, h: Float, text: String) {
         if ((System.currentTimeMillis() / 350L) % 2L == 1L) return
         val L = longSide(w, h)
-        val text = res.getString(textRes)
         txtBold.textSize = L * 0.016f
         txtBold.textAlign = Paint.Align.CENTER
         val tw = txtBold.measureText(text)

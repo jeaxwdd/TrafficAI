@@ -64,11 +64,13 @@ import com.trafficai.lpr.ml.PlateRules
 import com.trafficai.lpr.ml.YoloDetector
 import com.trafficai.lpr.track.CameraShake
 import com.trafficai.lpr.track.Track
+import com.trafficai.lpr.track.MotionRules
 import com.trafficai.lpr.track.VehicleTracker
 import com.trafficai.lpr.ui.ControlsView
 import com.trafficai.lpr.ui.HudRenderer
 import com.trafficai.lpr.ui.HudStats
 import com.trafficai.lpr.ui.OverlayView
+import com.trafficai.lpr.util.Country
 import com.trafficai.lpr.util.Framing
 import com.trafficai.lpr.util.GallerySaver
 import com.trafficai.lpr.util.LocaleHelper
@@ -221,11 +223,303 @@ class MainActivity : AppCompatActivity() {
         objTracker.shift(d[0] * k, d[1] * k)
     }
 
-    private val permissionLauncher =
+    // ---------- GPS: own speed (HUD + MOVING / STOPPED) ----------
+    private val locationManager by lazy { getSystemService(LOCATION_SERVICE) as android.location.LocationManager }
+    @Volatile private var gpsOn = false
+    @Volatile private var gpsSpeed = Float.NaN
+    @Volatile private var gpsAt = 0L
+    @Volatile private var gpsAccel = 0f
+    private var lastFix: android.location.Location? = null
+    /** GPS says we are driving (hysteresis, see MotionRules.EGO_GO / EGO_STOP). */
+    private var gpsMoving = false
+    /** Test: --ef gpsspeed <m/s> pretends the GPS reports this speed (selftest videos). */
+    private val testGps by lazy { intent?.getFloatExtra("gpsspeed", -1f) ?: -1f }
+    /** Test: --ei gpscut <s> -> the test GPS is lost after that many seconds (tunnel). */
+    private val testGpsCut by lazy { (intent?.getIntExtra("gpscut", 0) ?: 0) * 1000L }
+    private val startedAt = SystemClock.elapsedRealtime()
+    /** Tunnel / lost GPS: speed estimated from the last fix (see MotionRules.deadReckon). */
+    private var tunnelSpeed = Float.NaN
+    private var gpsLostAt = 0L
+    private var lastEgoAt = 0L
+    @Volatile private var gpsEstimated = false
+    /** Background (image) ego-motion estimate, kept apart from the GPS override. */
+    private var imgEgo = false
+    // Following distance (2-second rule), see MotionRules.headwayClose.
+    private var headwayClose = false
+    private var headwayCloseSince = 0L
+
+    // ---------- Country (each launch, from the location; only the code is kept) ----------
+    @Volatile private var country: String? = null
+    private var countries: Map<String, List<IntArray>>? = null
+    private var locationGate: android.app.AlertDialog? = null
+
+    // All four methods overridden: before Android 11 they have no default and the system calls them.
+    private val gpsListener = object : android.location.LocationListener {
+        override fun onLocationChanged(loc: android.location.Location) = onLocation(loc)
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
+
+    private val gpsPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-            if (grants[Manifest.permission.CAMERA] == true) loadModels() else {
-                toast(getString(R.string.toast_camera_required))
-                finish()
+            if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) setGps(true)
+            else toast(getString(R.string.toast_gps_denied))
+        }
+
+    private fun hasFineLocation() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun toggleGps() {
+        when {
+            gpsOn -> setGps(false)
+            hasFineLocation() -> setGps(true)
+            // Android 12+: fine and coarse are asked together; speed needs fine (GPS).
+            else -> gpsPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
+    private fun setGps(on: Boolean) {
+        gpsOn = on
+        prefs.edit().putBoolean("gps", on).apply()
+        controls.setGps(on)
+        if (on) {
+            startGps()
+            toast(getString(if (locationManager.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER))
+                R.string.toast_gps_on else R.string.toast_gps_disabled))
+        } else {
+            stopGps()
+            toast(getString(R.string.toast_gps_off))
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startGps() {
+        if (!gpsOn || !hasFineLocation()) return
+        // GPS only (no network location): works offline, the app has no internet permission.
+        // Raw GPS, not the fused provider: no extra smoothing lag. Interval 0 = as fast as the chip gives (1-10 Hz).
+        runCatching {
+            locationManager.requestLocationUpdates(
+                android.location.LocationManager.GPS_PROVIDER, 0L, 0f, gpsListener, android.os.Looper.getMainLooper()
+            )
+        }.onFailure { Log.w(TAG, "gps", it) }
+        // Indoors the GPS may never get a fix: the phone's own network location (on the phone, the app still
+        // has no internet) at least tells "standing still" instead of searching forever. Used only without GPS fixes.
+        runCatching {
+            if (locationManager.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER))
+                locationManager.requestLocationUpdates(
+                    android.location.LocationManager.NETWORK_PROVIDER, 1000L, 0f, gpsListener, android.os.Looper.getMainLooper()
+                )
+        }
+    }
+
+    private fun stopGps() {
+        runCatching { locationManager.removeUpdates(gpsListener) }
+        gpsSpeed = Float.NaN
+        lastFix = null
+    }
+
+    private var lastGpsFixAt = 0L
+
+    private fun onLocation(loc: android.location.Location) {
+        val isGps = loc.provider == android.location.LocationManager.GPS_PROVIDER
+        if (isGps) lastGpsFixAt = SystemClock.elapsedRealtime()
+        else if (SystemClock.elapsedRealtime() - lastGpsFixAt < 5000L) return // GPS is working: network fixes are worse
+        val prev = lastFix
+        lastFix = loc
+        val v = when {
+            // Doppler speed (accurate to ~0.1-0.5 m/s outdoors); skipped when the chip itself says it is poor,
+            // 0 unless it is above twice its own uncertainty (~95%): indoors the chip reported 2.8 ± 1.9 m/s at rest.
+            loc.hasSpeed() && !(loc.hasSpeedAccuracy() && loc.speedAccuracyMetersPerSecond > 3f) ->
+                if (loc.hasSpeedAccuracy() && loc.speed < 2f * loc.speedAccuracyMetersPerSecond) 0f else loc.speed
+            // No Doppler speed: from two fixes. A jump within their combined uncertainty is not motion
+            // (indoors the position wanders 20 m: that read as 3-5 km/h at home).
+            prev != null && loc.time > prev.time && loc.accuracy < 25f -> {
+                val d = prev.distanceTo(loc)
+                if (d <= loc.accuracy + prev.accuracy) 0f else d / ((loc.time - prev.time) / 1000f)
+            }
+            // A fix without a usable speed (indoors, network location): standing still if the image says so,
+            // otherwise unknown (it used to stay on GPS SEARCHING for good).
+            !imgEgo -> 0f
+            else -> return
+        }
+        // Time of the fix itself (not of its arrival), so its age can be made up for in gpsSpeedMs.
+        val at = loc.elapsedRealtimeNanos / 1_000_000L
+        // Lag make-up only from good fixes: a noisy speed would be amplified.
+        val good = loc.hasSpeedAccuracy() && loc.speedAccuracyMetersPerSecond < 1f
+        gpsAccel = if (good) MotionRules.accel(gpsAccel, gpsSpeed, v, (at - gpsAt) / 1000f) else 0f
+        gpsSpeed = v
+        gpsAt = at
+        // Speed and accuracy only, never the position.
+        Log.d(TAG, "GPSFIX v=%.2f doppler=%s sAcc=%.2f acc=%.0f a=%.2f".format(v, loc.hasSpeed(), if (loc.hasSpeedAccuracy()) loc.speedAccuracyMetersPerSecond else -1f, loc.accuracy, gpsAccel))
+    }
+
+    /**
+     * Own speed (m/s); NaN when the GPS is off or has had no fix for 2 min. When the fix is lost
+     * (tunnel) the speed is estimated from the last one and the image motion ([gpsEstimated]).
+     */
+    private fun gpsSpeedMs(imageMoving: Boolean): Float {
+        val now = SystemClock.elapsedRealtime()
+        val dt = if (lastEgoAt == 0L) 0f else (now - lastEgoAt) / 1000f
+        lastEgoAt = now
+        val fresh = when {
+            testGps >= 0f -> if (testGpsCut > 0 && now - startedAt > testGpsCut) Float.NaN else testGps
+            // Standing still the phone may send fixes rarely (or none): 0 holds up to 10 min (driving, fixes come every second).
+            gpsOn && now - gpsAt < (if (gpsSpeed < 1f) 600_000L else 3000L) ->
+                MotionRules.speedNow(gpsSpeed, gpsAccel, (now - gpsAt) / 1000f)
+            else -> Float.NaN
+        }
+        if (!fresh.isNaN()) {
+            tunnelSpeed = fresh; gpsLostAt = 0L; gpsEstimated = false
+            return fresh
+        }
+        if ((gpsOn || testGps >= 0f) && !tunnelSpeed.isNaN()) {
+            if (gpsLostAt == 0L) gpsLostAt = now
+            if (now - gpsLostAt < 120_000L) {
+                tunnelSpeed = MotionRules.deadReckon(tunnelSpeed, imageMoving, dt)
+                gpsEstimated = true
+                return tunnelSpeed
+            }
+        }
+        tunnelSpeed = Float.NaN; gpsEstimated = false
+        return Float.NaN
+    }
+
+    private fun hasLocation() = hasFineLocation() ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Location is required: without it the app does not open (country settings, speed). */
+    private fun showLocationGate() {
+        waitingForLocation = true
+        if (locationGate?.isShowing == true) return
+        // Asked and refused for good: only the app settings can grant it now.
+        val settings = !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION) && askedLocation
+        locationGate = android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.loc_gate_title)
+            .setMessage(R.string.loc_gate_text)
+            .setCancelable(false)
+            .setPositiveButton(if (settings) R.string.loc_gate_settings else R.string.loc_gate_allow) { _, _ ->
+                locationGate = null
+                if (settings) startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", packageName, null)))
+                else requestPermissions()
+            }
+            .setNegativeButton(R.string.loc_gate_exit) { _, _ -> finish() }
+            .show()
+    }
+    private var askedLocation = false
+    /** The location gate is up (or the user went to the settings from it). */
+    private var waitingForLocation = false
+    /** One-shot listener for the country (removed on its first fix or in onStop). */
+    private var countryListener: android.location.LocationListener? = null
+    private var permissionsDone = false
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the settings: with the permission go on, without it the gate comes back
+        // (it used to stay on an empty screen).
+        if (!permissionsDone && waitingForLocation) {
+            if (hasLocation()) {
+                locationGate?.dismiss(); locationGate = null
+                waitingForLocation = false
+                requestPermissions()
+            } else showLocationGate()
+        }
+    }
+
+    /** Camera and location granted: models, country, GPS. */
+    private fun startAfterPermissions() {
+        if (permissionsDone) return
+        permissionsDone = true
+        loadModels()
+        detectCountry()
+        if (!gpsOn && hasFineLocation() && prefs.getBoolean("gps", true)) { gpsOn = true; controls.setGps(true) }
+        startGps()
+    }
+
+    /**
+     * Each launch the old country is deleted and found again (the user may have crossed a border):
+     * SIM / network country until a location arrives, then the country from the location (offline lookup).
+     */
+    private fun detectCountry() {
+        prefs.edit().remove("country").apply()
+        applyCountry(simCountry(), fromLocation = false)
+        Thread {
+            countries = countries ?: runCatching { Country.parse(assets.open("countries.json").bufferedReader().use { it.readText() }) }
+                .onFailure { Log.w(TAG, "countries", it) }.getOrNull()
+            val last = lastKnownLocation()
+            if (last != null && System.currentTimeMillis() - last.time < 30 * 60_000L) resolveCountry(last)
+            else runOnUiThread { requestOneLocation() }
+        }.start()
+    }
+
+    private fun simCountry(): String? {
+        val tm = getSystemService(TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+        val c = tm?.networkCountryIso?.takeIf { it.length == 2 } ?: tm?.simCountryIso?.takeIf { it.length == 2 }
+        return c?.uppercase(java.util.Locale.ROOT)
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun lastKnownLocation(): android.location.Location? = runCatching {
+        locationManager.getProviders(true).mapNotNull { locationManager.getLastKnownLocation(it) }.maxByOrNull { it.time }
+    }.getOrNull()
+
+    /** One location from the network (fast) or the GPS, whichever comes first. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun requestOneLocation() {
+        val once = object : android.location.LocationListener {
+            override fun onLocationChanged(loc: android.location.Location) {
+                runCatching { locationManager.removeUpdates(this) }
+                countryListener = null
+                Thread { resolveCountry(loc) }.start()
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        countryListener = once
+        for (p in listOf(android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.GPS_PROVIDER)) {
+            runCatching {
+                if (locationManager.isProviderEnabled(p)) locationManager.requestLocationUpdates(p, 0L, 0f, once, android.os.Looper.getMainLooper())
+            }
+        }
+    }
+
+    private fun resolveCountry(loc: android.location.Location) {
+        val map = countries ?: return
+        val code = Country.find(map, loc.latitude, loc.longitude) ?: return
+        prefs.edit().putString("country", code).apply()
+        Log.d(TAG, "COUNTRY $code") // the code only, never the position
+        runOnUiThread { applyCountry(code, fromLocation = true) }
+    }
+
+    /** Per-country settings: plate rules, speed unit, default language. */
+    private fun applyCountry(found: String?, fromLocation: Boolean) {
+        if (isFinishing || isDestroyed) return
+        val code = intent?.getStringExtra("testcountry") ?: found // test: --es testcountry DE
+        country = code
+        PlateRules.country = code
+        // The language follows the country only from a real location (not the SIM), only while the user
+        // has not picked one, at most once per process (no recreate loop) and never while recording.
+        if (fromLocation && !LocaleHelper.picked(this) && !langFromCountryDone && !recording) {
+            langFromCountryDone = true
+            val want = Country.lang(code)
+            LocaleHelper.setAuto(this, want)
+            if (want != resources.configuration.locales[0].language) runCatching { recreate() }
+        }
+    }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            when {
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED -> {
+                    toast(getString(R.string.toast_camera_required))
+                    finish()
+                }
+                !hasLocation() -> showLocationGate()
+                else -> startAfterPermissions()
             }
         }
 
@@ -240,6 +534,9 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         requestPermissions()
         pendingSelfTest = intent?.getBooleanExtra("selftest", false) == true
+        // GPS speed is on by default (location is required anyway); the GPS button turns it off.
+        gpsOn = prefs.getBoolean("gps", true) && hasFineLocation()
+        controls.setGps(gpsOn)
         restoreUnsavedRecording()
         plateLogger.startPruning() // plate records are deleted within 24 h
         // Test: --ez rectest true -> after 8 s, record for 5 s (log: "record done").
@@ -435,6 +732,7 @@ class MainActivity : AppCompatActivity() {
         controls.onStop = { stopRecording() }
         controls.onSave = { saveToGallery() }
         controls.onQuality = { v -> showQualityMenu(v) }
+        controls.onGps = { toggleGps() }
         controls.onZoomOut = { applyZoom(zoomRatio - 0.5f) }
         controls.onZoomIn = { applyZoom(zoomRatio + 0.5f) }
         controls.onLang = lang@{
@@ -485,8 +783,14 @@ class MainActivity : AppCompatActivity() {
         }
         val missing = needed.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }.toMutableList()
+        // Location is required (Android 12+ lets the user pick "approximate": enough for the country).
+        if (!hasLocation()) {
+            missing += Manifest.permission.ACCESS_FINE_LOCATION
+            missing += Manifest.permission.ACCESS_COARSE_LOCATION
+            askedLocation = true
         }
-        if (missing.isEmpty()) loadModels() else permissionLauncher.launch(missing.toTypedArray())
+        if (missing.isEmpty()) startAfterPermissions() else permissionLauncher.launch(missing.toTypedArray())
     }
 
     private fun loadModels() {
@@ -958,7 +1262,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (n < 60) return
         egoEma = egoEma * 0.85f + (sum / n) * 0.15f
-        egoMoving = if (egoMoving) egoEma > EGO_OFF else egoEma > EGO_ON
+        imgEgo = if (imgEgo) egoEma > EGO_OFF else egoEma > EGO_ON
+        egoMoving = imgEgo
         tracker.egoMoving = egoMoving
     }
 
@@ -1024,6 +1329,18 @@ class MainActivity : AppCompatActivity() {
                 s.box.width() in s.box.height() * 0.75f..s.box.height() * 1.33f
         }
         updateEgoMotion(bmp, dets, objs)
+        // With GPS our own motion is known: it replaces the background estimate (which mixed up
+        // passing traffic with our own motion, so labels flipped: MOVING at a stop, STOPPED while driving).
+        val ego = gpsSpeedMs(imgEgo)
+        if (!ego.isNaN()) {
+            gpsMoving = if (gpsMoving) ego > MotionRules.EGO_STOP else ego > MotionRules.EGO_GO
+            egoMoving = gpsMoving
+            tracker.egoMoving = gpsMoving
+        }
+        val focal = (if (focalRatio > 0f) focalRatio * maxOf(bmp.width, bmp.height) else bmp.width / 1.274f)
+        tracker.egoSpeed = ego
+        tracker.focalPx = focal * zoomRatio.coerceAtLeast(1f)
+        tracker.frameCx = bmp.width / 2f
         val tracks = tracker.update(dets, frameTime, cam)
         val others = objTracker.update(objs, frameTime, cam)
         var pedWarn = false
@@ -1090,15 +1407,25 @@ class MainActivity : AppCompatActivity() {
             if (t.danger) fcw = true
         }
 
-        val focal = if (focalRatio > 0f) focalRatio * maxOf(bmp.width, bmp.height) else bmp.width / 1.274f
         for (t in tracks) {
-            val d = distanceMeters(t.state.width(), t.state.height(), focal, zoomRatio)
+            val d = distanceMeters(t.state.width(), t.state.height(), focal, zoomRatio, t.classId)
             t.distanceM = if (t.distanceM <= 0.5f) d else t.distanceM * 0.8f + d * 0.2f
         }
+        // Following distance: the nearest vehicle in our lane (sideways offset in metres, so a car in the
+        // next lane far ahead does not count), time gap under 2 s for 2 s in a row.
+        val fz = focal * zoomRatio.coerceAtLeast(1f)
+        val lanePx = laneCenter() * bmp.width
+        val lead = tracks.filter { it.hits >= 3 && it.distanceM > 0.5f && MotionRules.inLane(it.state.centerX() - lanePx, it.distanceM, fz) }
+            .minByOrNull { it.distanceM }
+        headwayClose = MotionRules.headwayClose(headwayClose, ego, lead?.distanceM ?: 0f)
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!headwayClose) headwayCloseSince = 0L else if (headwayCloseSince == 0L) headwayCloseSince = nowMs
+        val headwayWarn = headwayClose && nowMs - headwayCloseSince >= 2000L
+        val headwayS = if (lead != null && ego > 0.5f) lead.distanceM / ego else Float.NaN
         if (frameCount++ % 30 == 0) {
             Log.d(
                 TAG, "perf cam=${fpsEma.toInt()}fps det=${detFpsEma.toInt()}fps ${detMs}ms " +
-                    "n=${dets.size} trk=${tracks.size} ${bmp.width}x${bmp.height} ego=${"%.1f".format(egoEma)}/$egoMoving"
+                    "n=${dets.size} trk=${tracks.size} ${bmp.width}x${bmp.height} ego=${"%.1f".format(egoEma)}/$egoMoving gps=${"%.1f".format(ego * 3.6f)}kmh${if (gpsEstimated) "~est" else ""} hw=${"%.1f".format(headwayS)}${if (headwayWarn) "!" else ""} cc=$country"
             )
         }
         val shown = tracker.snapshot()
@@ -1112,7 +1439,12 @@ class MainActivity : AppCompatActivity() {
             zoom = zoomRatio,
             pedWarning = pedWarn,
             fcwWarning = fcw,
-            animalWarning = animalWarn
+            animalWarning = animalWarn,
+            gpsKmh = when { !gpsOn && testGps < 0f -> -1f; ego.isNaN() -> Float.NaN; else -> ego * 3.6f },
+            gpsEstimated = gpsEstimated,
+            mph = Country.mph(country),
+            headwayWarning = headwayWarn,
+            headwayS = headwayS
         )
     }
 
@@ -1285,10 +1617,11 @@ class MainActivity : AppCompatActivity() {
      * Distance: focalPx * realWidth / boxWidth. For a vehicle seen from the side
      * the box is its length (~4.4 m), from front/back its width (~1.8 m).
      */
-    private fun distanceMeters(boxW: Float, boxH: Float, focalPx: Float, zoom: Float): Float {
+    private fun distanceMeters(boxW: Float, boxH: Float, focalPx: Float, zoom: Float, classId: Int = 2): Float {
         if (boxW <= 4f || focalPx <= 0f) return 0f
         val ar = boxW / boxH.coerceAtLeast(1f)
-        val realWidth = if (ar > 2.2f) 4.4f else 1.8f
+        // Bus / truck from behind ~2.5 m wide (with 1.8 m they read 30% too close; the GPS rule needs the distance).
+        val realWidth = if (ar > 2.2f) 4.4f else if (classId == 5 || classId == 7) 2.5f else 1.8f
         return (focalPx * zoom.coerceAtLeast(1f) * realWidth / boxW).coerceIn(0f, 250f)
     }
 
@@ -1425,7 +1758,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
+    override fun onStart() {
+        super.onStart()
+        startGps()
+        // The country listener was dropped in onStop before a fix: ask again.
+        if (permissionsDone && countryListener == null && !prefs.contains("country") && hasLocation()) requestOneLocation()
+    }
+
     override fun onStop() {
+        stopGps() // battery: no GPS in the background
+        countryListener?.let { runCatching { locationManager.removeUpdates(it) } }
+        countryListener = null
         // The recording was left unfinished when the camera closed in the background: finish it cleanly (the file is bound to SAVE).
         stopRecording()
         super.onStop()
@@ -1475,6 +1818,8 @@ class MainActivity : AppCompatActivity() {
         /** Long side of the detection input (dynamic model, multiple of 32). */
         private const val DET_LONG = 448
         private const val EGO_ON = 3.0f
+        /** The language followed the country once in this process (no recreate loop). */
+        private var langFromCountryDone = false
         private const val EGO_OFF = 2.2f
     }
 }

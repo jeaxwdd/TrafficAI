@@ -14,6 +14,8 @@ Components and where they are used:
   fast-plate-ocr model cct_s_v2_global (ankandrew)  MIT            Android, iPhone
   AndroidX, CameraX, AppCompat, Lifecycle (Google)  Apache-2.0     Android
   Kotlin stdlib, kotlinx-coroutines (JetBrains)     Apache-2.0     Android
+  Natural Earth 1:50m country borders               Public domain  Android, iPhone
+    (naturalearthdata.com; countries.json, offline country lookup)
 
 The AGPL-3.0 text is in the LICENSE file.
 

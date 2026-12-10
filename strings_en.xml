@@ -76,4 +76,21 @@
     <string name="about_source">Source code</string>
     <string name="about_licenses">Licenses</string>
     <string name="about_close">Close</string>
+    <string name="btn_gps">GPS</string>
+    <string name="a11y_gps_on">GPS speed on, tap to turn off</string>
+    <string name="a11y_gps_off">GPS speed off, tap to turn on</string>
+    <string name="toast_gps_on">GPS on // speed and MOVING/STOPPED from GPS</string>
+    <string name="toast_gps_off">GPS off</string>
+    <string name="toast_gps_denied">Location permission required</string>
+    <string name="toast_gps_disabled">Location is off on the phone // turn it on in settings</string>
+    <string name="hud_kmh">KM/H</string>
+    <string name="hud_gps_wait">GPS SEARCHING</string>
+    <string name="hud_mph">MPH</string>
+    <string name="hud_gps_lost">NO GPS // ESTIMATED</string>
+    <string name="hud_headway_warning">FOLLOWING TOO CLOSE // %.1f S</string>
+    <string name="loc_gate_title">Location permission required</string>
+    <string name="loc_gate_text">TrafficAI does not open without location. It is used to set things up for the country you are in (plate format, speed unit, language) and for the GPS speed. Your location never leaves the phone; only the country code is kept, and it is refreshed every launch.</string>
+    <string name="loc_gate_allow">Allow</string>
+    <string name="loc_gate_settings">Open settings</string>
+    <string name="loc_gate_exit">Exit</string>
 </resources>

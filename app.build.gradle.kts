@@ -20,8 +20,8 @@ android {
         applicationId = "com.trafficai.lpr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 33
-        versionName = "4.2"
+        versionCode = 38
+        versionName = "4.7"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Emulator testing only: ./gradlew assembleRelease -Pemu

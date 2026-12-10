@@ -32,6 +32,7 @@ class ControlsView @JvmOverloads constructor(
     var onZoomIn: (() -> Unit)? = null
     var onLang: (() -> Unit)? = null
     var onQuality: ((View) -> Unit)? = null
+    var onGps: (() -> Unit)? = null
     var onHiddenChanged: ((Boolean) -> Unit)? = null
 
     private val d = resources.displayMetrics.density
@@ -45,6 +46,7 @@ class ControlsView @JvmOverloads constructor(
     private val btnZoomIn = button("+", 0xFFFFFFFF.toInt())
     private val btnLang = button(context.getString(R.string.btn_lang), 0xFF7FE7FF.toInt())
     private val btnQuality = button("1080p\n30", 0xE6FFFFFF.toInt()).apply { fit(8f, 2) }
+    private val btnGps = button(context.getString(R.string.btn_gps), 0xE6FFFFFF.toInt())
     private val zoomLabel = TextView(context)
     private val toggle = TextView(context)
 
@@ -68,6 +70,7 @@ class ControlsView @JvmOverloads constructor(
         btnLang.setOnClickListener { if (!hidden) onLang?.invoke() }
         btnQuality.setOnClickListener { if (!hidden) onQuality?.invoke(it) }
         btnQuality.contentDescription = context.getString(R.string.a11y_quality)
+        btnGps.setOnClickListener { if (!hidden) onGps?.invoke() }
         btnRec.contentDescription = context.getString(R.string.a11y_record_start)
         btnStop.contentDescription = context.getString(R.string.a11y_record_stop)
         btnSave.contentDescription = context.getString(R.string.a11y_save_video)
@@ -134,6 +137,14 @@ class ControlsView @JvmOverloads constructor(
         qLp.topMargin = dp(74)
         qLp.marginEnd = dp(10)
         addView(btnQuality, qLp)
+
+        // GPS (own speed) toggle: left of the quality button (below it, it covered the recent-reads panel in landscape).
+        val gLp = LayoutParams(dp(50), dp(38))
+        gLp.gravity = Gravity.TOP or Gravity.END
+        gLp.topMargin = dp(74)
+        gLp.marginEnd = dp(66)
+        addView(btnGps, gLp)
+        setGps(false)
 
         setRecording(false)
         setSaveReady(false)
@@ -231,6 +242,14 @@ class ControlsView @JvmOverloads constructor(
         btnQuality.text = text
     }
 
+    /** GPS button: green when on. */
+    fun setGps(on: Boolean) {
+        val accent = if (on) 0xFF34C759.toInt() else 0xE6FFFFFF.toInt()
+        btnGps.setTextColor(accent)
+        btnGps.background = rounded(if (on) 0x3334C759 else 0xB30A0A0A.toInt(), dp(12).toFloat(), if (on) accent else 0x55FFFFFF)
+        btnGps.contentDescription = context.getString(if (on) R.string.a11y_gps_on else R.string.a11y_gps_off)
+    }
+
     fun setZoom(text: String) {
         zoomLabel.text = text
         zoomLabel.contentDescription = context.getString(R.string.a11y_zoom_level, text)
@@ -239,6 +258,7 @@ class ControlsView @JvmOverloads constructor(
     private fun toggleHidden() {
         hidden = !hidden
         btnQuality.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        btnGps.visibility = btnQuality.visibility
         onHiddenChanged?.invoke(hidden)
         if (hidden) {
             toggle.contentDescription = context.getString(R.string.a11y_show_controls)

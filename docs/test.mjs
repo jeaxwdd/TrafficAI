@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { parsePlate, bestPlate } from './plate.js';
 import { findCountry, mph, trPlates, langFor } from './country.js';
-import { VehicleTracker, movingByGps, ownSpeed, speedNow, gpsAccel, deadReckon, inLane, headwayClose } from './tracker.js';
+import { VehicleTracker, movingByGps, imageEgoSpeed, ownSpeed, speedNow, gpsAccel, deadReckon, inLane, headwayClose } from './tracker.js';
 
 // Shared plate cases (Android PlateRulesTest.kt reads the same file).
 import { readFileSync } from 'node:fs';
@@ -106,6 +106,10 @@ console.log('shake ok');
   assert.equal(m(false, 15, 0.75, 20, 0.225, 300), false, 'parked at the curb');
   assert.equal(m(false, 15, 0.75, 20, 0.4, 0), true, 'crossing');
   assert.equal(m(true, 15, 0.55, 20), true, 'hysteresis keeps MOVING');
+  assert.ok(Math.abs(imageEgoSpeed(3, 5) - 3.4) < 0.01, 'image ego follows closing');
+  assert.ok(Math.abs(imageEgoSpeed(3, 0) - 3) < 0.01, 'image ego floor');
+  assert.equal(m(false, 4, 0.7 / 9, 9), true, 'slightly slower car, no GPS');
+  assert.equal(m(false, 4, 4 / 9, 9), false, 'parked car, no GPS');
   const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.01, `${msg}: ${a}`);
   near(ownSpeed(15, 0, 20, 0, 0, 1000), 15, 'speed of a car with us');
   near(ownSpeed(15, 0.75, 20, 0.225, 300, 1000), 0, 'speed of a parked car');

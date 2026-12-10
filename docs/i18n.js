@@ -71,6 +71,11 @@ const S = {
     about_source: 'Kaynak kod',
     about_licenses: 'Lisanslar',
     about_close: 'Kapat',
+    cc_title: 'Plaka ülkesi',
+    cc_note: 'Ülke konumuna göre otomatik seçilir. Başka bir ülkenin plakasını okumak için buradan seç. Uygulama yeniden açılınca yine konuma göre seçilir. Listede plakası okunabilen ülkeler var: Türkiye ve 42 Avrupa ülkesi.',
+    cc_auto: (c) => `Otomatik (konuma göre): ${c}`,
+    toast_country: (c) => `Plaka ülkesi: ${c}`,
+    a11y_country: (c) => `Ülke: ${c}, plaka kuralını değiştirmek için dokun`,
   },
   en: {
     hud_unit: 'LPR // MOBILE UNIT 2893',
@@ -139,6 +144,11 @@ const S = {
     about_source: 'Source code',
     about_licenses: 'Licenses',
     about_close: 'Close',
+    cc_title: 'Plate country',
+    cc_note: "The country is picked automatically from your location. To read another country's plates, pick it here. When the app opens again it follows the location again. The list has the countries whose plates the app can read: Turkey and 42 European countries.",
+    cc_auto: (c) => `Automatic (location): ${c}`,
+    toast_country: (c) => `Plate country: ${c}`,
+    a11y_country: (c) => `Country: ${c}, tap to change the plate rules`,
   },
 };
 

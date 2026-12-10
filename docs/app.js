@@ -2,8 +2,8 @@
 import { VehicleTracker, R, CameraShake, EGO_STOP, EGO_GO, speedNow, gpsAccel, deadReckon, inLane, headwayClose } from './tracker.js';
 import { findCountry, mph, langFor } from './country.js';
 import { HudRenderer, capacity } from './hud.js';
-import { parsePlate, bestPlate, setPlateCountry } from './plate.js';
-import { t, toggleLang, setAutoLang } from './i18n.js';
+import { parsePlate, bestPlate, setPlateCountry, FORMATS } from './plate.js';
+import { t, toggleLang, setAutoLang, getLang } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -40,7 +40,7 @@ const FOCAL_RATIO = 0.75;
 
 // ---------- UI ----------
 const stage = $('stage'), video = $('cam'), hudCanvas = $('hud'), hctx = hudCanvas.getContext('2d');
-const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality'), gps: $('gps') };
+const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality'), gps: $('gps'), cc: $('cc') };
 const statusEl = $('status');
 
 const hud = new HudRenderer();
@@ -76,6 +76,10 @@ function applyTexts() {
   $('aboutSource').textContent = `${t('about_source')} · github.com/jeaxwdd/TrafficAI`;
   $('aboutLicenses').textContent = t('about_licenses');
   $('aboutClose').textContent = t('about_close');
+  $('ccTitle').textContent = t('cc_title');
+  $('ccNote').textContent = t('cc_note');
+  $('ccClose').textContent = t('about_close');
+  btn.cc.ariaLabel = t('a11y_country', country || '--');
 }
 
 let toastTimer = 0;
@@ -955,12 +959,46 @@ function gpsSpeedMs(imageMoving) {
 
 // ---------- Country (each launch, from the location; only the code is kept) ----------
 let country = null;
-function applyCountry(code, fromLocation) {
+// Country picked by hand with the country button: wins until the app is closed (sessionStorage).
+let autoCountry = null, manualCountry = sessionStorage.getItem('cc_manual');
+function applyCountry(found, fromLocation) {
+  if (found) autoCountry = found;
+  const code = manualCountry || found;
   country = code;
   setPlateCountry(code);
-  // The language follows the country only from a real location and only while the user has not picked one.
-  if (fromLocation && setAutoLang(langFor(code))) applyTexts();
+  btn.cc.textContent = code || '--';
+  btn.cc.classList.toggle('manual', !!manualCountry);
+  btn.cc.ariaLabel = t('a11y_country', code || '--');
+  // The language follows the location's country (not the hand-picked one), only while the user has not picked a language.
+  if (fromLocation && setAutoLang(langFor(found))) applyTexts();
 }
+
+/** Country button: the location's country (automatic) or any country by hand. */
+function showCountryPicker() {
+  const names = new Intl.DisplayNames([getLang()], { type: 'region' });
+  const name = (c) => { try { return names.of(c) || c; } catch { return c; } };
+  const label = (c) => `${name(c)} · ${c}`;
+  const sel = $('ccSel');
+  const fill = (codes) => {
+    sel.innerHTML = '';
+    sel.add(new Option(t('cc_auto', autoCountry ? label(autoCountry) : '--'), ''));
+    for (const c of codes) sel.add(new Option(label(c), c));
+    sel.value = manualCountry || '';
+  };
+  // Only countries whose plates the app knows (Turkey + the European formats).
+  fill(['TR', ...Object.keys(FORMATS)].sort((a, b) => name(a).localeCompare(name(b), getLang())));
+  $('ccPanel').classList.add('open');
+}
+$('ccSel').onchange = (e) => {
+  manualCountry = e.target.value || null;
+  if (manualCountry) sessionStorage.setItem('cc_manual', manualCountry); else sessionStorage.removeItem('cc_manual');
+  applyCountry(autoCountry, false);
+  $('ccPanel').classList.remove('open');
+  let n = country || '--'; try { n = new Intl.DisplayNames([getLang()], { type: 'region' }).of(country) || n; } catch {}
+  toast(t('toast_country', n));
+};
+$('ccClose').onclick = () => $('ccPanel').classList.remove('open');
+$('ccPanel').onclick = (e) => { if (e.target === $('ccPanel')) $('ccPanel').classList.remove('open'); };
 
 /**
  * Location is required: resolves once it is granted (and the country found, or given up after 10 s);
@@ -1048,6 +1086,7 @@ btn.stop.onclick = () => stopRecording();
 btn.save.onclick = () => saveVideo();
 btn.quality.onclick = (e) => { e.stopPropagation(); showQualityMenu(); };
 btn.gps.onclick = () => setGps(!gpsOn);
+btn.cc.onclick = () => showCountryPicker();
 btn.zout.onclick = () => applyZoom(zoomShown() - 0.5);
 btn.zin.onclick = () => applyZoom(zoomShown() + 0.5);
 btn.lang.onclick = () => {
@@ -1064,6 +1103,7 @@ btn.toggle.onclick = () => {
   btn.toggle.classList.toggle('up', controlsHidden);
   btn.quality.style.visibility = controlsHidden ? 'hidden' : '';
   btn.gps.style.visibility = btn.quality.style.visibility;
+  btn.cc.style.visibility = btn.quality.style.visibility;
   $('menu').classList.remove('open');
   applyTexts();
 };

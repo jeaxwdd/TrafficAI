@@ -100,6 +100,9 @@ export function ownSpeed(egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx) {
   return Math.hypot(along, across);
 }
 
+/** No GPS while we move: the fastest closing track (a parked car) closes in at our speed. Port of MotionRules.imageEgoSpeed. */
+export const imageEgoSpeed = (prev, maxClosingMs) => prev * 0.8 + clampN(maxClosingMs, 3, 20) * 0.2;
+
 export function movingByGps(wasMoving, egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx) {
   const own = ownSpeed(egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx);
   const on = Math.max(2.5, 0.35 * egoMs);
@@ -133,6 +136,7 @@ export class VehicleTracker {
   constructor({ maxMissed = 6, strictClass = false, posGain = 0.55, sizeGain = 0.3, displayTau = 70, maxDrawn = 8, clock = () => performance.now() } = {}) {
     Object.assign(this, { maxMissed, strictClass, posGain, sizeGain, displayTau, maxDrawn, clock });
     this.egoMoving = false;
+    this.imgEgoSpeed = 3; // our speed from the image while moving without GPS (m/s)
     this.egoSpeed = NaN; this.focalPx = 0; this.frameCx = 0; // GPS: own speed m/s, focal (with zoom), frame center x
     this.tracks = [];
     this.nextId = 1;
@@ -167,6 +171,9 @@ export class VehicleTracker {
   update(detections, frameTime, cam = null) {
     const [fx, fy] = cam ?? [this.camX, this.camY];
     const dets = this.dedupe(detections);
+    let closing = 0;
+    for (const t of this.tracks) if (t.hits >= 4 && t.distanceM >= 2 && t.distanceM <= 40) closing = Math.max(closing, t.growth * t.distanceM);
+    this.imgEgoSpeed = this.egoMoving && Number.isNaN(this.egoSpeed) ? imageEgoSpeed(this.imgEgoSpeed, closing) : 3;
     for (const t of this.tracks) t.missed++;
     const pairs = [];
     this.tracks.forEach((tr, ti) => {
@@ -263,8 +270,10 @@ export class VehicleTracker {
         t.moving = movingByGps(t.moving, this.egoSpeed, t.growth, t.distanceM, t.vx, R.cx(t.state) - this.frameCx, this.focalPx);
       }
     } else if (this.egoMoving) {
-      // While we move: a vehicle moving with us stays in place, a parked vehicle grows fast.
-      t.moving = t.moving ? t.growth < 0.08 : t.growth < 0.03; // regression growth: walking toward a car 8 m away is ~0.17/s
+      // No GPS while we move: the same rule with our speed estimated from the image (imageEgoSpeed).
+      if (t.sizeHist.length >= 3 && t.distanceM > 0.5 && this.focalPx > 0) {
+        t.moving = movingByGps(t.moving, this.imgEgoSpeed, t.growth, t.distanceM, t.vx, R.cx(t.state) - this.frameCx, this.focalPx);
+      }
     } else {
       const approach = Math.abs(t.growth);
       t.moving = t.moving ? speed > ref * 0.07 || approach > 0.08 : speed > ref * 0.15 || approach > 0.18;

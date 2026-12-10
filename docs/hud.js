@@ -9,6 +9,9 @@ const GREEN = '#34c759';
 const PANEL = 'rgba(0,0,0,0.70)';
 const PANEL_SOFT = 'rgba(0,0,0,0.55)';
 const MONO = 'ui-monospace, Menlo, Consolas, monospace';
+// Vehicle labels: Chakra Petch (web/fonts, OFL), same look as Android.
+const LABEL_FONT = '"Chakra Petch", ui-monospace, monospace';
+const CYAN = '#40f0ff', AMBER = '#ffb628', ID_COL = 'rgba(64,240,255,0.86)', DIST_COL = 'rgba(180,220,230,0.86)';
 
 const p2 = (n) => String(n).padStart(2, '0');
 function clockText() {
@@ -47,6 +50,7 @@ export class HudRenderer {
     ctx.restore();
   }
 
+  label(size, weight) { this.c.font = `${weight} ${size.toFixed(1)}px ${LABEL_FONT}`; }
   font(size, bold = false) { this.c.font = `${bold ? 'bold ' : ''}${size.toFixed(1)}px ${MONO}`; }
   text(s, x, y, color, align = 'left') { const c = this.c; c.fillStyle = color; c.textAlign = align; c.fillText(s, x, y); }
   shadow(on) {
@@ -132,42 +136,55 @@ export class HudRenderer {
     if (bw < 10 * d || bh < 10 * d) return;
     this.corners(b, Math.min(bw, bh) * 0.2, tr.danger ? RED : WHITE, 2 * d);
 
-    // The label is INSIDE the box, top left, one line without a background.
-    const parts = [`#${String(tr.id).padStart(3, '0')}`];
-    if (tr.plate) parts.push(tr.plate);
-    if (tr.distanceM > 0.5) parts.push(`~${Math.trunc(tr.distanceM)}m`);
-    const size = labelTextSize(bw, d) * 0.85;
-    this.font(size);
-    const pad = 4 * d;
-    const fits = (s) => c.measureText(s).width <= bw - pad * 2;
-    let label = parts.join('  ');
-    if (!fits(label)) label = parts.slice(0, 2).join('  ');
-    if (!fits(label)) label = parts[0];
-    const tw = c.measureText(label).width;
-    if (tw > bw - pad * 2 || bh < size * 2.5) return;
-    const lx = b.l + pad, ly = b.t + pad + size;
-    const r = R.of(lx, ly - size, lx + tw, ly + 2 * d);
+    // The label is INSIDE the box, top left, without a background: #id (cyan), plate (white, glowing), distance.
+    const s = labelTextSize(bw, d) * 0.98, small = s * 0.82, gap = s * 0.55, pad = 4 * d;
+    const parts = [[`#${String(tr.id).padStart(3, '0')}`, small, 600, ID_COL]];
+    if (tr.plate) parts.push([tr.plate, s, 700, WHITE]);
+    if (tr.distanceM > 0.5) parts.push([`~${Math.trunc(tr.distanceM)}m`, small, 600, DIST_COL]);
+    const width = (ps) => ps.reduce((a, [txt, px, wt]) => { this.label(px, wt); return a + c.measureText(txt).width; }, 0) + gap * (ps.length - 1);
+    while (parts.length > 1 && width(parts) > bw - pad * 2) parts.pop();
+    const tw = width(parts);
+    if (tw > bw - pad * 2 || bh < s * 2.5) return;
+    const lx = b.l + pad, ly = b.t + pad + s;
+    const r = R.of(lx, ly - s, lx + tw, ly + 2 * d);
     if (this.placed.some((p) => p.l < r.r && r.l < p.r && p.t < r.b && r.t < p.b)) return;
     this.placed.push(r);
-    this.shadow(true);
-    this.text(label, lx, ly, 'rgba(255,255,255,0.9)');
-    // 2nd line: moving (filled dot) / stopped (empty dot).
-    const fs2 = size * 0.78;
-    if (bh > size * 4.2) {
-      const sy = ly + fs2 * 1.35;
-      const dotR = fs2 * 0.26;
-      const dx = lx + dotR, dy = sy - fs2 * 0.33;
-      c.beginPath(); c.arc(dx, dy, dotR, 0, Math.PI * 2);
-      if (tr.moving) { c.fillStyle = 'rgba(255,255,255,0.8)'; c.fill(); }
-      else { c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = d; c.stroke(); }
-      this.font(fs2);
+    c.textAlign = 'left'; c.shadowOffsetX = 0; c.shadowOffsetY = 0;
+    let x = lx;
+    for (const [txt, px, wt, col] of parts) {
+      this.label(px, wt);
+      const plate = txt === tr.plate;
+      c.shadowColor = plate ? 'rgba(64,240,255,0.6)' : 'rgba(0,0,0,0.7)';
+      c.shadowBlur = (plate ? 6 : 3) * d;
+      c.fillStyle = col;
+      c.fillText(txt, x, ly);
+      x += c.measureText(txt).width + gap;
+    }
+    // 2nd line: MOVING (cyan) / STOPPED (amber) tag with a clipped corner; none until the track has enough history.
+    if (tr.motionKnown && bh > s * 4.2) {
+      const ts = s * 0.78, col = tr.moving ? CYAN : AMBER;
       let state = t(tr.moving ? 'hud_moving' : 'hud_stopped');
       // GPS: its own speed, rounded to 5 km/h (the distance estimate is only ~±25%).
       if (tr.moving && tr.speedMs >= 0) state += `  ~${Math.round(this.speedText(tr.speedMs * 3.6) / 5) * 5} ${this.unit()}`;
-      this.text(state, dx + dotR * 2.2, sy, 'rgba(255,255,255,0.7)');
-      r.b = sy + 2 * d;
+      this.label(ts, 600);
+      const y = ly + ts * 0.45, th = ts * 1.35, tp = ts * 0.45, dot = ts * 0.3, cut = ts * 0.35;
+      const tw2 = tp + dot * 2 + ts * 0.4 + c.measureText(state).width + tp;
+      c.beginPath();
+      c.moveTo(lx + cut, y); c.lineTo(lx + tw2, y); c.lineTo(lx + tw2, y + th - cut);
+      c.lineTo(lx + tw2 - cut, y + th); c.lineTo(lx, y + th); c.lineTo(lx, y + cut); c.closePath();
+      c.shadowBlur = 0;
+      c.fillStyle = 'rgba(6,12,18,0.6)'; c.fill();
+      c.shadowColor = col; c.shadowBlur = 5 * d;
+      c.strokeStyle = col; c.lineWidth = Math.max(1, ts * 0.08); c.stroke();
+      const dx = lx + tp + dot, dy = y + th / 2;
+      c.beginPath(); c.arc(dx, dy, dot, 0, Math.PI * 2); c.fillStyle = col; c.fill();
+      c.shadowBlur = 2 * d;
+      c.textBaseline = 'middle';
+      c.fillText(state, dx + dot + ts * 0.4, dy);
+      c.textBaseline = 'alphabetic';
+      r.b = y + th;
     }
-    this.shadow(false);
+    c.shadowColor = 'transparent'; c.shadowBlur = 0;
   }
 
   /** Non-vehicle objects: no text, thinner marks. */

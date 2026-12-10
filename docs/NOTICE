@@ -19,5 +19,6 @@ Bundled third-party components and their licenses:
 - Plate OCR model cct_s_v2_global (fast-plate-ocr, ankandrew) - MIT License (Android, iPhone)
 - AndroidX / CameraX / AppCompat / Lifecycle (Google) - Apache License 2.0 (Android)
 - Kotlin standard library and kotlinx-coroutines (JetBrains) - Apache License 2.0 (Android)
+- Chakra Petch font (Cadson Demak) - SIL Open Font License 1.1 (Android, iPhone)
 
 Full license texts of these components: THIRD_PARTY_LICENSES.txt

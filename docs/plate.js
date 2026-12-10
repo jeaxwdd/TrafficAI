@@ -37,17 +37,21 @@ function fixConfusions(s) {
 export function parsePlate(raw) {
   let s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
   // The "TR" on the blue strip sometimes sticks to the start of the plate.
-  if (s.startsWith('TR') && s.length >= 9) s = s.slice(2);
+  if (s.startsWith('TR')) s = s.slice(2);
   if (s.length < 5) return null;
-  for (const cand of [s, fixConfusions(s)]) {
-    for (const m of cand.matchAll(/\d{2}[A-Z]{1,3}\d{2,4}/g)) if (valid(m[0])) return m[0];
-  }
+  // Whole match only: a plate-looking substring inside other text is a false positive.
+  for (const cand of [s, fixConfusions(s)]) if (/^\d{2}[A-Z]{1,3}\d{2,4}$/.test(cand) && valid(cand)) return cand;
   return null;
 }
 
-/** Reads that differ by one character support each other with half a vote; at least 2 consistent reads are needed. */
+const CONFUSIONS = new Set(['0O', '1I', '1L', '5S', '8B', '2Z', '6G']);
+/** Reads that differ by one OCR-confusable character support each other with half a vote; at least 2 consistent reads are needed. */
 export function bestPlate(votes) {
-  const near = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
+  const near = (a, b) => {
+    if (a.length !== b.length) return false;
+    const d = [...a].map((c, i) => [c, b[i]]).filter(([x, y]) => x !== y);
+    return d.length === 1 && (CONFUSIONS.has(d[0].join('')) || CONFUSIONS.has(d[0][1] + d[0][0]));
+  };
   let best = null, bestS = -1, bestV = -1;
   for (const [k, v] of votes) {
     let s = v;

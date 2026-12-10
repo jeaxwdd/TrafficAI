@@ -1,5 +1,5 @@
 // Port of MainActivity.kt (iPhone Safari / PWA). Everything runs on the device; no image goes to a server.
-import { VehicleTracker, R } from './tracker.js';
+import { VehicleTracker, R, CameraShake } from './tracker.js';
 import { HudRenderer, capacity } from './hud.js';
 import { parsePlate, bestPlate } from './plate.js';
 import { t, toggleLang } from './i18n.js';
@@ -315,7 +315,7 @@ async function detectLoop() {
     const t0 = now();
     if (document.hidden || !camReady || !vehicleDet || !grab()) { await sleep(100); continue; }
     try {
-      await runDetection(t0);
+      await runDetection(t0, tracker.cam());
     } catch (e) {
       console.warn('detect', e);
       await sleep(200);
@@ -329,7 +329,7 @@ async function detectLoop() {
 
 const boxW = (d) => d.box.r - d.box.l, boxH = (d) => d.box.b - d.box.t;
 
-async function runDetection(t0) {
+async function runDetection(t0, cam = null) {
   const W = frameW, H = frameH;
   const lb = letterbox(video, 0, 0, W, H, DET_LONG, true, detCtx); // same task as grab(): same video frame
   const egoCells = egoCellsOf(lb); // before detect: the worker takes over lb.buf
@@ -379,8 +379,8 @@ async function runDetection(t0) {
   for (const s of all) if (s.classId === 11 && s.score >= 0.5 && boxW(s) >= boxH(s) * 0.75 && boxW(s) <= boxH(s) * 1.33) objs.push(s);
 
   updateEgoMotion(egoCells, dets, objs);
-  const tracks = tracker.update(dets, t0);
-  const others = objTracker.update(objs, t0);
+  const tracks = tracker.update(dets, t0, cam);
+  const others = objTracker.update(objs, t0, cam);
   let pedWarn = false, animalWarn = false;
   const short = Math.min(W, H);
   for (const o of others) {
@@ -414,7 +414,8 @@ async function runDetection(t0) {
   let fcw = false;
   for (const tr of tracks) {
     const cx = R.cx(tr.state) / W;
-    const near = tr.hits >= 5 && cx >= 0.4 && cx <= 0.6 && R.w(tr.state) > short * 0.2;
+    const lane = laneCenter(); // our lane bends with the turn
+    const near = tr.hits >= 5 && cx >= lane - 0.1 && cx <= lane + 0.1 && R.w(tr.state) > short * 0.2;
     tr.danger = near && tr.growth > (tr.danger ? 0.3 : 0.6) && now() > zoomQuietUntil;
     if (tr.danger) fcw = true;
   }
@@ -658,9 +659,37 @@ async function ocrRead(r) {
 
 // ---------- Drawing (every screen frame) ----------
 let lastRaf = 0;
+// Hand shake: a small frame every camera frame; boxes move with the image between detections.
+const shake = new CameraShake();
+const shakeCanvas = document.createElement('canvas');
+const shakeCtx = shakeCanvas.getContext('2d', { willReadFrequently: true });
+let lastShake = 0;
+// Smoothed horizontal image flow (frame widths/s, ~0.5 s EMA): the turn rate while driving (port of updateYaw).
+let yawFlow = 0;
+function updateYaw(dxFrame, dtMs) {
+  if (!frameW || dtMs <= 0) return;
+  yawFlow += (dxFrame / frameW / (dtMs / 1000) - yawFlow) * (dtMs / (dtMs + 500));
+}
+/** Lane center (0..1): the point reached in 1.5 s is seen at half the heading change. */
+const laneCenter = () => (egoMoving ? clamp(0.5 - 0.75 * yawFlow, 0.3, 0.7) : 0.5);
+
+function sampleShake(ts) {
+  if (!frameW || !camReady || ts - lastShake < 28 || !video.videoWidth || video.readyState < 2) return;
+  const dtMs = lastShake ? Math.min(200, ts - lastShake) : 0;
+  lastShake = ts;
+  const k = Math.max(frameW, frameH) / 128;
+  const w = Math.round(frameW / k), h = Math.round(frameH / k);
+  if (shakeCanvas.width !== w || shakeCanvas.height !== h) { shakeCanvas.width = w; shakeCanvas.height = h; shake.reset(); }
+  drawUpright(shakeCtx, 0, 0, w, h);
+  const [dx, dy] = shake.update(shakeCtx.getImageData(0, 0, w, h));
+  updateYaw(dx * k, dtMs);
+  if (dx || dy) { tracker.shift(dx * k, dy * k); objTracker.shift(dx * k, dy * k); }
+}
+
 function renderFrame(ts) {
   const dt = lastRaf ? ts - lastRaf : 16;
   lastRaf = ts;
+  sampleShake(ts);
   tracker.advance(dt);
   objTracker.advance(dt);
   drawOverlay();

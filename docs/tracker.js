@@ -40,6 +40,30 @@ const MAX_EXTRAP = 0.4;
 const VEL_GAIN = 0.4;
 /** Preview + detection latency: the screen box is predicted this far ahead. */
 const LEAD_MS = 70;
+/** Window for the box growth slope (approach rate). */
+const GROWTH_WINDOW_MS = 700;
+
+/**
+ * Growth = least-squares slope of ln(size) over the last GROWTH_WINDOW_MS of raw detections (port of
+ * VehicleTracker.updateGrowth): a single ±15% box jump cannot fake an approach. Larger of width/height slope
+ * (a close vehicle cut at the frame edge stops widening).
+ */
+function updateGrowth(t, dw, dh, frameTime) {
+  const h = t.sizeHist;
+  if (h.length && frameTime - h[h.length - 1][0] > 600) h.length = 0;
+  if (dw < 1 || dh < 1) return;
+  h.push([frameTime, Math.log(dw), Math.log(dh)]);
+  while (frameTime - h[0][0] > GROWTH_WINDOW_MS) h.shift();
+  if (h.length < 3 || frameTime - h[0][0] < 200) { t.growth = 0; return; }
+  let sx = 0, sxx = 0, sw = 0, sxw = 0, sh = 0, sxh = 0;
+  for (const [at, lw, lh] of h) {
+    const x = (at - frameTime) / 1000;
+    sx += x; sxx += x * x; sw += lw; sxw += x * lw; sh += lh; sxh += x * lh;
+  }
+  const n = h.length, den = n * sxx - sx * sx;
+  if (den <= 1e-9) return;
+  t.growth = clampN(Math.max((n * sxw - sx * sw) / den, (n * sxh - sx * sh) / den), -3, 3);
+}
 
 export class Track {
   constructor(id) {
@@ -47,6 +71,7 @@ export class Track {
     this.box = R.of(0, 0, 0, 0); // drawn on screen, approaches the prediction smoothly
     this.state = R.of(0, 0, 0, 0); // filter state
     this.vx = 0; this.vy = 0; // px/ms
+    this.camX = 0; this.camY = 0; // camera shift the state's frame was taken at
     this.missed = 0; this.hits = 0; this.lastSeen = 0; this.conf = 0;
     this.classId = 2; this.classVotes = new Map();
     this.plate = null; this.plateVotes = new Map(); this.plateAttempts = 0; this.lastPlateAt = 0;
@@ -55,7 +80,7 @@ export class Track {
     this.moving = false; this.distanceM = 0;
     this.bestScore = 0; this.bestAt = 0;
     this.danger = false; this.growth = 0;
-    this.detH = 0; this.detW = 0; this.detAt = 0;
+    this.sizeHist = []; // [time, ln w, ln h] of the last GROWTH_WINDOW_MS: growth is their slope
     this.verifyHits = 0;
   }
   get area() { return R.w(this.box) * R.h(this.box); }
@@ -69,14 +94,26 @@ export class VehicleTracker {
     this.egoMoving = false;
     this.tracks = [];
     this.nextId = 1;
+    this.camX = 0; this.camY = 0; // cumulative camera (hand shake) shift, frame px
   }
+
+  /** Camera moved by (dx, dy) frame px (preview rate): boxes follow it at once, no lag/swing. */
+  shift(dx, dy) {
+    this.camX += dx; this.camY += dy;
+    for (const t of this.tracks) { t.box.l += dx; t.box.r += dx; t.box.t += dy; t.box.b += dy; }
+  }
+
+  /** Current camera shift: take it when the detection frame is grabbed, pass it to update(). */
+  cam() { return [this.camX, this.camY]; }
 
   snapshot() {
     return this.tracks.filter((t) => t.confirmed && t.missed <= 2).sort((a, b) => b.area - a.area).slice(0, this.maxDrawn);
   }
 
-  predict(t, at) {
+  /** Prediction at time `at` in the frame of camera shift (cx, cy); the state is in the frame of (t.camX, t.camY). */
+  predict(t, at, cx = this.camX, cy = this.camY) {
     const out = R.copy(t.state);
+    out.l += cx - t.camX; out.r += cx - t.camX; out.t += cy - t.camY; out.b += cy - t.camY;
     const dt = clampN(at - t.lastSeen, 0, COAST_MS + LEAD_MS);
     const dx = clampN(t.vx * dt, -R.w(t.state) * MAX_EXTRAP, R.w(t.state) * MAX_EXTRAP);
     const dy = clampN(t.vy * dt, -R.h(t.state) * MAX_EXTRAP, R.h(t.state) * MAX_EXTRAP);
@@ -85,12 +122,13 @@ export class VehicleTracker {
   }
 
   /** dets: [{box:{l,t,r,b}, score, classId}]; frameTime: time of the detection frame. */
-  update(detections, frameTime) {
+  update(detections, frameTime, cam = null) {
+    const [fx, fy] = cam ?? [this.camX, this.camY];
     const dets = this.dedupe(detections);
     for (const t of this.tracks) t.missed++;
     const pairs = [];
     this.tracks.forEach((tr, ti) => {
-      const pred = this.predict(tr, frameTime);
+      const pred = this.predict(tr, frameTime, fx, fy);
       dets.forEach((d, di) => {
         if (this.strictClass && d.classId !== tr.classId) return;
         const s = matchScore(pred, d.box);
@@ -103,14 +141,17 @@ export class VehicleTracker {
     for (const [ti, di] of pairs) {
       if (usedT[ti] || usedD[di]) continue;
       usedT[ti] = usedD[di] = true;
-      this.correct(this.tracks[ti], dets[di], frameTime);
+      this.correct(this.tracks[ti], dets[di], frameTime, fx, fy);
     }
     dets.forEach((d, i) => {
       if (usedD[i]) return;
       const t = new Track(this.nextId++);
-      t.state = R.copy(d.box); t.box = R.copy(d.box);
+      t.state = R.copy(d.box); t.camX = fx; t.camY = fy;
+      t.box = R.copy(d.box);
+      t.box.l += this.camX - fx; t.box.r += this.camX - fx; t.box.t += this.camY - fy; t.box.b += this.camY - fy;
       t.conf = d.score; t.hits = 1; t.lastSeen = frameTime;
       t.classId = d.classId; t.classVotes.set(d.classId, d.score);
+      updateGrowth(t, d.box.r - d.box.l, d.box.b - d.box.t, frameTime); // the first detection counts too
       this.tracks.push(t);
     });
     // Unmatched track: velocity decays.
@@ -120,9 +161,9 @@ export class VehicleTracker {
     return this.tracks.filter((t) => t.missed === 0);
   }
 
-  correct(t, d, frameTime) {
+  correct(t, d, frameTime, fx, fy) {
     const dtMs = Math.max(1, frameTime - t.lastSeen);
-    const pred = this.predict(t, frameTime);
+    const pred = this.predict(t, frameTime, fx, fy);
     const rx = R.cx(d.box) - R.cx(pred);
     const ry = R.cy(d.box) - R.cy(pred);
     const size = Math.max(R.w(pred), R.h(pred), 1);
@@ -143,15 +184,7 @@ export class VehicleTracker {
       if (Math.abs(t.vx) < still) t.vx = 0;
       if (Math.abs(t.vy) < still) t.vy = 0;
     } else { t.vx = 0; t.vy = 0; }
-    const gdt = frameTime - t.detAt;
-    if (t.detH > 1 && t.detW > 1 && gdt >= 1 && gdt <= 600) {
-      // A close vehicle is cut at the edge: the size growing more is used.
-      const ratio = Math.max(dh / t.detH, dw / t.detW);
-      const g = ((ratio - 1) * 1000) / Math.max(33, gdt);
-      const k = gdt / (gdt + 300); // ~0.3 s EMA
-      t.growth = t.growth * (1 - k) + clampN(g, -3, 3) * k;
-    }
-    t.detH = dh; t.detW = dw; t.detAt = frameTime;
+    updateGrowth(t, dw, dh, frameTime);
     // Adaptive gain: soft at noise level, fast catch-up on large differences.
     const e = Math.hypot(rx, ry) / size;
     const k = clampN((e - 0.03) / 0.12, 0, 1);
@@ -162,6 +195,7 @@ export class VehicleTracker {
     const w = R.w(pred) + (dw - R.w(pred)) * sg;
     const h = R.h(pred) + (dh - R.h(pred)) * sg;
     t.state = R.of(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+    t.camX = fx; t.camY = fy;
 
     t.conf = t.conf * 0.6 + d.score * 0.4;
     t.classVotes.set(d.classId, (t.classVotes.get(d.classId) ?? 0) + d.score);
@@ -177,7 +211,7 @@ export class VehicleTracker {
     const ref = Math.max(R.w(t.state), 40);
     if (this.egoMoving) {
       // While we move: a vehicle moving with us stays in place, a parked vehicle grows fast.
-      t.moving = t.moving ? t.growth < 0.35 : t.growth < 0.2;
+      t.moving = t.moving ? t.growth < 0.08 : t.growth < 0.03; // regression growth: walking toward a car 8 m away is ~0.17/s
     } else {
       const approach = Math.abs(t.growth);
       t.moving = t.moving ? speed > ref * 0.07 || approach > 0.08 : speed > ref * 0.15 || approach > 0.18;
@@ -253,4 +287,42 @@ function matchScore(a, b) {
   const dist = Math.hypot(dx, dy);
   const ratio = Math.min(R.w(a), R.w(b)) / Math.max(R.w(a), R.w(b), 1);
   return dist < 0.6 && ratio > 0.6 ? 1 - dist : 0;
+}
+
+/**
+ * Frame-to-frame camera translation (hand shake) from the row/column brightness profiles
+ * of a small frame (port of CameraShake.kt). ponytail: translation only, no roll/zoom.
+ */
+export class CameraShake {
+  constructor(range = 12) { this.range = range; this.prevCol = null; this.prevRow = null; }
+  reset() { this.prevCol = this.prevRow = null; }
+  /** ImageData -> [dx, dy] content shift since the previous call, in its pixels; 0 when unsure. */
+  update({ data, width: w, height: h }) {
+    const col = new Float32Array(w), row = new Float32Array(h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, g = data[i] + data[i + 1] * 2 + data[i + 2];
+      col[x] += g; row[y] += g;
+    }
+    const out = [this.prevCol ? this.shift(this.prevCol, col) : 0, this.prevRow ? this.shift(this.prevRow, row) : 0];
+    this.prevCol = col; this.prevRow = row;
+    return out;
+  }
+  /** s where b[i] ≈ a[i - s] (mean removed); sub-pixel by parabola fit. */
+  shift(a, b) {
+    const r = Math.min(this.range, a.length >> 2);
+    const mean = (v) => v.reduce((x, y) => x + y, 0) / v.length;
+    const ma = mean(a), mb = mean(b);
+    const cost = [];
+    for (let s = -r; s <= r; s++) {
+      let sum = 0, n = 0;
+      for (let i = Math.max(0, s); i < Math.min(b.length, a.length + s); i++) { sum += Math.abs(b[i] - mb - a[i - s] + ma); n++; }
+      cost.push(sum / n);
+    }
+    let k = 0;
+    for (let i = 1; i < cost.length; i++) if (cost[i] < cost[k]) k = i;
+    if (k === 0 || k === cost.length - 1) return 0; // too large/unclear: do not move the boxes
+    const den = cost[k - 1] - 2 * cost[k] + cost[k + 1];
+    const sub = den > 0 ? (0.5 * (cost[k - 1] - cost[k + 1])) / den : 0;
+    return k - r + clampN(sub, -0.5, 0.5);
+  }
 }

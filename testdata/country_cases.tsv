@@ -1,0 +1,15 @@
+# Shared country lookup cases: Android (CountryTest.kt) and web (web/test.mjs) must both pass.
+# lat <TAB> lon <TAB> expected ISO code (- = null) <TAB> place
+37.0263	35.2918	TR	Adana, Seyhan
+41.0082	28.9784	TR	Istanbul
+41.6771	26.5557	TR	Edirne (near GR/BG)
+41.0400	29.0300	TR	Bosphorus (water, nearest coast)
+52.5200	13.4050	DE	Berlin
+48.8566	2.3522	FR	Paris
+51.5074	-0.1278	GB	London
+40.7128	-74.0060	US	New York
+35.6762	139.6503	JP	Tokyo
+-29.3100	27.4800	LS	Maseru (hole in South Africa)
+-26.2041	28.0473	ZA	Johannesburg
+35.1856	33.3823	CY	Nicosia
+0.0000	-30.0000	-	Atlantic Ocean

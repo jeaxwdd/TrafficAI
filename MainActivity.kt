@@ -60,7 +60,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.trafficai.lpr.ml.Detection
 import com.trafficai.lpr.ml.PlateOcr
+import com.trafficai.lpr.ml.PlateRules
 import com.trafficai.lpr.ml.YoloDetector
+import com.trafficai.lpr.track.CameraShake
 import com.trafficai.lpr.track.Track
 import com.trafficai.lpr.track.VehicleTracker
 import com.trafficai.lpr.ui.ControlsView
@@ -70,6 +72,7 @@ import com.trafficai.lpr.ui.OverlayView
 import com.trafficai.lpr.util.Framing
 import com.trafficai.lpr.util.GallerySaver
 import com.trafficai.lpr.util.LocaleHelper
+import com.trafficai.lpr.util.PlateLogger
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -111,6 +114,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var vehicleDetector: YoloDetector? = null
     @Volatile private var plateDetector: YoloDetector? = null
     @Volatile private var ocr: PlateOcr? = null
+    private val plateLogger by lazy { PlateLogger(applicationContext) }
+    /** Test: --ez platelog true writes plates from the selftest video too. */
+    private val logPlatesInTest by lazy { intent?.getBooleanExtra("platelog", false) == true }
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -158,11 +164,61 @@ class MainActivity : AppCompatActivity() {
             if (destroyed) return
             val dt = if (lastVsyncNs == 0L) 16f else (frameTimeNanos - lastVsyncNs) / 1_000_000f
             lastVsyncNs = frameTimeNanos
+            sampleShake(frameTimeNanos)
             tracker.advance(dt)
             objTracker.advance(dt)
             overlayView.submit(tracker.snapshot(), objTracker.snapshot(), stats, recording, elapsedMs(), frameW, frameH)
             Choreographer.getInstance().postFrameCallback(this)
         }
+    }
+
+    // Hand shake: a small preview frame every camera frame; boxes move with the image between detections.
+    private val shake = CameraShake()
+    private var shakeBuf: Bitmap? = null
+    private var lastShakeNs = 0L
+    private val shakeMatrix = Matrix()
+    /** tracker.cam() when the detection frame was grabbed. */
+    @Volatile private var grabCam: FloatArray? = null
+
+    /**
+     * Smoothed horizontal image flow (frame widths/s, ~0.5 s EMA). While driving it is the turn rate
+     * (turning right: the scene slides left, < 0); hand shake averages out.
+     */
+    @Volatile private var yawFlow = 0f
+
+    private fun updateYaw(dxFrame: Float, dtMs: Float) {
+        if (frameW == 0 || dtMs <= 0f) return
+        val f = dxFrame / frameW / (dtMs / 1000f)
+        yawFlow += (f - yawFlow) * (dtMs / (dtMs + 500f))
+    }
+
+    /**
+     * Horizontal center (0..1) of the lane ahead. On a circular path the point reached in T s is
+     * seen at half the heading change: offset = flow * T / 2, T = 1.5 s (collision warning horizon).
+     * ponytail: no lane model; straight 0.5 when we are not moving.
+     */
+    private fun laneCenter(): Float = if (!egoMoving) 0.5f else (0.5f - 0.75f * yawFlow).coerceIn(0.3f, 0.7f)
+
+    private fun sampleShake(frameTimeNanos: Long) {
+        if (testing || camera == null || frameW == 0 || frameTimeNanos - lastShakeNs < 28_000_000L) return
+        val dtMs = if (lastShakeNs == 0L) 0f else ((frameTimeNanos - lastShakeNs) / 1_000_000f).coerceAtMost(200f)
+        lastShakeNs = frameTimeNanos
+        val tv = previewView.getChildAt(0) as? android.view.TextureView ?: return
+        if (!tv.isAvailable || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { shake.reset(); return }
+        val r = window.decorView.display?.rotation ?: 0
+        val portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val b = if (portrait == (r % 2 == 0)) ensure(shakeBuf, 72, 128) else ensure(shakeBuf, 128, 72)
+        if (b !== shakeBuf) { shakeBuf = b; shake.reset() }
+        try { tv.getBitmap(b) } catch (t: Throwable) { return }
+        val d = shake.update(b)
+        // Texture (natural orientation) -> detection frame: same rotation as grabPreview, then scale.
+        shakeMatrix.setRotate(-r * 90f)
+        shakeMatrix.mapVectors(d)
+        val k = maxOf(frameW, frameH) / 128f
+        updateYaw(d[0] * k, dtMs)
+        if (d[0] == 0f && d[1] == 0f) return
+        tracker.shift(d[0] * k, d[1] * k)
+        objTracker.shift(d[0] * k, d[1] * k)
     }
 
     private val permissionLauncher =
@@ -185,6 +241,7 @@ class MainActivity : AppCompatActivity() {
         requestPermissions()
         pendingSelfTest = intent?.getBooleanExtra("selftest", false) == true
         restoreUnsavedRecording()
+        plateLogger.startPruning() // plate records are deleted within 24 h
         // Test: --ez rectest true -> after 8 s, record for 5 s (log: "record done").
         if (intent?.getBooleanExtra("rectest", false) == true) {
             mainHandlerPost(8000) { startRecording() }
@@ -208,7 +265,8 @@ class MainActivity : AppCompatActivity() {
     private fun runSelfTest() {
         Thread {
             try {
-                intent?.getStringExtra("selftestvid")?.let { trackTest(it); return@Thread }
+                val vid = intent?.getStringExtra("selftestvid")
+                if (vid != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) { trackTest(vid); return@Thread }
                 val imgPath = intent?.getStringExtra("selftestimg")
                 val src = (if (imgPath != null) android.graphics.BitmapFactory.decodeFile(imgPath) else null)
                     ?: assets.open("selftest.jpg").use { android.graphics.BitmapFactory.decodeStream(it) }
@@ -229,7 +287,7 @@ class MainActivity : AppCompatActivity() {
                 val o = ocr
                 if (o != null) {
                     val cases = listOf("TR 34 ABC 123", "06 A 1234", "35AB4O7", "34-XY-123", "99 AB 123", "TR34KL5678")
-                    Log.d(TAG, "SELFTEST parse " + cases.joinToString { "$it->${o.parse(it)}" })
+                    Log.d(TAG, "SELFTEST parse " + cases.joinToString { "$it->${PlateRules.parse(it)}" })
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "SELFTEST fail", t)
@@ -247,6 +305,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var testClock = -1L
     private fun nowMs(): Long = if (testClock >= 0) testClock else SystemClock.elapsedRealtime()
 
+    @androidx.annotation.RequiresApi(28) // getFrameAtIndex
     private fun trackTest(path: String) {
         testing = true
         // If an image is given, the same frame is processed 90 times (for emulators that cannot read video).
@@ -268,6 +327,11 @@ class MainActivity : AppCompatActivity() {
         // lag = gap between the screen box and the new measurement when a detection arrives / width (lagging behind).
         val hist = HashMap<Int, FloatArray>()
         var jitSum = 0.0; var jitN = 0; var lagSum = 0.0; var lagN = 0
+        // rjit: jitter relative to the scene (box center minus camera shift): what the eye sees as a wobbling box.
+        var rjitSum = 0.0
+        val testShake = CameraShake()
+        var pendingCam: FloatArray? = null
+        val testCam = FloatArray(2)
         val lights = HashMap<String, Int>()
         // dump: HUD frames (every 2nd) under /sdcard/Download/gif/ (README GIFs).
         val dump = intent?.getBooleanExtra("dump", false) == true
@@ -277,23 +341,35 @@ class MainActivity : AppCompatActivity() {
         var pendingAt = 0L
         testClock = 0L
         var last = 0L
+        // noshake: the old behaviour (no camera-shift compensation), for A/B comparison.
+        val noShake = intent?.getBooleanExtra("noshake", false) == true
         for (i in 0 until n) {
             testClock = i * 33L
             val f = still?.copy(Bitmap.Config.ARGB_8888, false) ?: mmr.getFrameAtIndex(i) ?: continue
             val bmp = f.copy(Bitmap.Config.ARGB_8888, true); f.recycle()
             val now = testClock
+            frameW = bmp.width; frameH = bmp.height // updateYaw / laneCenter need the frame size
+            val long = maxOf(bmp.width, bmp.height)
+            val small = Bitmap.createScaledBitmap(bmp, bmp.width * 128 / long, bmp.height * 128 / long, true)
+            val d = testShake.update(small); small.recycle()
+            testCam[0] += d[0] * long / 128f; testCam[1] += d[1] * long / 128f
+            updateYaw(d[0] * long / 128f, if (i == 0) 0f else 33f)
+            if (!noShake) { tracker.shift(d[0] * long / 128f, d[1] * long / 128f); objTracker.shift(d[0] * long / 128f, d[1] * long / 128f) }
             tracker.advance((now - last).toFloat()); objTracker.advance((now - last).toFloat()); last = now
             if (i % 3 == 2) pending?.let {
                 val before = tracker.snapshot().associate { t -> t.id to floatArrayOf(t.box.centerX(), t.box.centerY(), t.box.width()) }
-                runDetection(it, pendingAt); it.recycle(); pending = null
+                runDetection(it, pendingAt, if (noShake) null else pendingCam); it.recycle(); pending = null
                 for (t in tracker.snapshot()) {
                     val b = before[t.id] ?: continue
                     if (t.missed != 0 || t.hits < 4) continue
                     // The measured frame was taken ~66 ms earlier: compare against the screen box prediction for that moment.
-                    lagSum += Math.hypot((b[0] - t.state.centerX()).toDouble(), (b[1] - t.state.centerY()).toDouble()) / b[2]; lagN++
+                    // State is in the grabbed frame's camera coordinates: move it to the current one (like the box).
+                    val c = tracker.cam()
+                    val sx = t.state.centerX() + c[0] - t.camX; val sy = t.state.centerY() + c[1] - t.camY
+                    lagSum += Math.hypot((b[0] - sx).toDouble(), (b[1] - sy).toDouble()) / b[2]; lagN++
                 }
             }
-            if (i % 3 == 0) { pending?.recycle(); pending = bmp.copy(Bitmap.Config.ARGB_8888, false); pendingAt = now }
+            if (i % 3 == 0) { pending?.recycle(); pending = bmp.copy(Bitmap.Config.ARGB_8888, false); pendingAt = now; pendingCam = tracker.cam() }
             val shown = tracker.snapshot()
             val objs = objTracker.snapshot()
             shown.forEach { ids.add(it.id) }
@@ -306,12 +382,16 @@ class MainActivity : AppCompatActivity() {
             if (i % 3 == 0) egoVals.add(egoEma.toInt())
             allLabels += shown.size; movLabels += shown.count { it.moving }
             for (t in shown) {
-                val h = hist.getOrPut(t.id) { floatArrayOf(Float.NaN, 0f, Float.NaN, 0f) }
+                val h = hist.getOrPut(t.id) { floatArrayOf(Float.NaN, 0f, Float.NaN, 0f, 0f, 0f, 0f, 0f) }
                 val cx = t.box.centerX(); val cy = t.box.centerY()
+                val c = testCam
+                val rx = cx - c[0]; val ry = cy - c[1]
                 if (!h[0].isNaN() && !h[2].isNaN() && t.hits >= 4) {
                     jitSum += Math.hypot((cx - 2 * h[0] + h[2]).toDouble(), (cy - 2 * h[1] + h[3]).toDouble()) / t.box.width(); jitN++
+                    rjitSum += Math.hypot((rx - 2 * h[4] + h[6]).toDouble(), (ry - 2 * h[5] + h[7]).toDouble()) / t.box.width()
                 }
                 h[2] = h[0]; h[3] = h[1]; h[0] = cx; h[1] = cy
+                h[6] = h[4]; h[7] = h[5]; h[4] = rx; h[5] = ry
             }
             if (objs.any { it.classId == 11 && it.colorName == "STOP" }) stopFrames++
             if (dump && i % 2 == 0) {
@@ -325,9 +405,14 @@ class MainActivity : AppCompatActivity() {
         }
         pending?.recycle()
         testClock = -1L
+        // Test: --ez prunetest true -> prune as if 24 h had passed (log PLATEPRUNE).
+        if (intent?.getBooleanExtra("prunetest", false) == true) {
+            Thread.sleep(1500) // let the plate log writes finish
+            PlateLogger.prune(this, System.currentTimeMillis() + 24 * 3_600_000L)
+        }
         Log.d(TAG, "TRACKTEST frames=$n vehIds=${ids.size} objIds=${objIds.mapValues { it.value.size }} " +
             "pedWarnFrames=$warnFrames fcwFrames=$fcwFrames animalFrames=$animalFrames stopFrames=$stopFrames lights=$lights " +
-            "egoFrames=$egoFrames moving=$movLabels/$allLabels jit=${"%.2f".format(1000 * jitSum / maxOf(1, jitN))} lag=${"%.1f".format(100 * lagSum / maxOf(1, lagN))} ego=$egoVals")
+            "egoFrames=$egoFrames moving=$movLabels/$allLabels jit=${"%.2f".format(1000 * jitSum / maxOf(1, jitN))} rjit=${"%.2f".format(1000 * rjitSum / maxOf(1, jitN))} lag=${"%.1f".format(100 * lagSum / maxOf(1, lagN))} ego=$egoVals")
     }
 
     private fun buildUi() {
@@ -428,7 +513,7 @@ class MainActivity : AppCompatActivity() {
                     // 1 thread: background plate reading should not fight detection for the big cores.
                     confThreshold = 0.10f, iouThreshold = 0.40f, maxDetections = 3, threads = 1, ep = "cpu"
                 )
-                ocr = PlateOcr()
+                ocr = PlateOcr(this)
                 if (pendingSelfTest) runOnUiThread { runSelfTest() }
             } catch (t: Throwable) {
                 Log.e(TAG, "model load", t)
@@ -729,20 +814,25 @@ class MainActivity : AppCompatActivity() {
             frameW = bmp.width
             frameH = bmp.height
             try {
-                runDetection(bmp, now)
+                runDetection(bmp, now, grabCam)
             } catch (t: Throwable) {
                 Log.w(TAG, "detect", t)
             }
             // Battery: ~10 Hz detection on an empty road, ~8 Hz in power-save mode, ~15 Hz otherwise.
             // Full rate while recording (so the boxes in the video stay smooth).
             val idle = stats.vehicles == 0 && objTracker.snapshot().isEmpty()
+            // Heat: the phone reports it is getting hot -> detect less often (also while recording).
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) powerManager.currentThermalStatus else 0
+            val hot = thermal >= android.os.PowerManager.THERMAL_STATUS_MODERATE
             val minGap = when {
+                thermal >= android.os.PowerManager.THERMAL_STATUS_SEVERE -> 250L
+                hot -> 160L
                 idle -> 100L
                 powerManager.isPowerSaveMode -> 120L
                 else -> 66L
             }
             val wait = minGap - (SystemClock.elapsedRealtime() - now)
-            if (wait > 0 && !recording) Thread.sleep(wait)
+            if (wait > 0 && (!recording || hot)) Thread.sleep(wait)
         }
     }
 
@@ -769,6 +859,7 @@ class MainActivity : AppCompatActivity() {
                     val b = if (naturalPortrait) ensure(grabRaw, 720, 1280) else ensure(grabRaw, 1280, 720)
                     grabRaw = b
                     tv.getBitmap(b)
+                    grabCam = tracker.cam()
                     raw = b
                 }
             } catch (t: Throwable) {
@@ -871,7 +962,7 @@ class MainActivity : AppCompatActivity() {
         tracker.egoMoving = egoMoving
     }
 
-    private fun runDetection(bmp: Bitmap, frameTime: Long) {
+    private fun runDetection(bmp: Bitmap, frameTime: Long, cam: FloatArray? = null) {
         if (destroyed) return
         val det = vehicleDetector ?: return
         val t0 = SystemClock.elapsedRealtime()
@@ -933,8 +1024,8 @@ class MainActivity : AppCompatActivity() {
                 s.box.width() in s.box.height() * 0.75f..s.box.height() * 1.33f
         }
         updateEgoMotion(bmp, dets, objs)
-        val tracks = tracker.update(dets, frameTime)
-        val others = objTracker.update(objs, frameTime)
+        val tracks = tracker.update(dets, frameTime, cam)
+        val others = objTracker.update(objs, frameTime, cam)
         var pedWarn = false
         var animalWarn = false
         for (o in others) {
@@ -992,7 +1083,9 @@ class MainActivity : AppCompatActivity() {
         for (t in tracks) {
             val cx = t.state.centerX() / bmp.width
             // Only the lane straight ahead: a vehicle cutting in from the side should not warn.
-            val near = t.hits >= 5 && cx in 0.40f..0.60f && t.state.width() > shortSide * 0.20f
+            // Our lane bends with the turn: center from the smoothed yaw flow (see updateYaw).
+            val lane = laneCenter()
+            val near = t.hits >= 5 && cx in lane - 0.10f..lane + 0.10f && t.state.width() > shortSide * 0.20f
             t.danger = near && t.growth > (if (t.danger) 0.3f else 0.6f) && SystemClock.elapsedRealtime() > zoomQuietUntil
             if (t.danger) fcw = true
         }
@@ -1144,19 +1237,6 @@ class MainActivity : AppCompatActivity() {
         return sum / 256f
     }
 
-    /**
-     * Plate to show: reads that differ by one character support each other with half
-     * a vote (OCR mixes up 0/O, 8/B). No plate is written without at least 2
-     * consistent reads; a single wrong read never reaches the screen.
-     */
-    private fun bestPlate(votes: Map<String, Int>): String? {
-        fun near(a: String, b: String) = a.length == b.length && a.indices.count { a[it] != b[it] } == 1
-        val scored = votes.keys.map { k ->
-            k to votes[k]!! + 0.5f * votes.entries.filter { near(it.key, k) }.sumOf { it.value }
-        }
-        val best = scored.maxWithOrNull(compareBy<Pair<String, Float>> { it.second }.thenBy { votes[it.first]!! }) ?: return null
-        return if (best.second >= 2f) best.first else null
-    }
 
     /**
      * The plate is searched in the lower 70% of the vehicle (plates sit on the bumpers), the best two
@@ -1186,11 +1266,16 @@ class MainActivity : AppCompatActivity() {
             val pc = runCatching {
                 Bitmap.createBitmap(frame, pr.left, pr.top, pr.width(), pr.height())
             }.getOrNull() ?: continue
-            val read = try { reader.read(pc, deadline) } finally { pc.recycle() }
+            val read = try { reader.read(pc) } finally { pc.recycle() }
             Log.d(TAG, "PLATE score=${"%.2f".format(p.score)} ${pr.width()}x${pr.height()} read=$read")
             if (read != null) {
                 t.plateVotes[read] = (t.plateVotes[read] ?: 0) + 1
-                t.plate = bestPlate(t.plateVotes)
+                val before = t.plate
+                t.plate = PlateRules.bestPlate(t.plateVotes)
+                // Confirmed (or corrected) plate: written to Documents/TrafficAI + its photo (not in tests).
+                t.plate?.takeIf { it != before && (!testing || logPlatesInTest) }?.let {
+                    plateLogger.log(it, SystemClock.elapsedRealtime(), t.bestCrop, if (recording) elapsedMs() else null)
+                }
                 return
             }
         }
@@ -1267,13 +1352,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun onRecordFinalized(e: VideoRecordEvent.Finalize, f: File) {
         val info = runCatching {
-            android.media.MediaMetadataRetriever().use { m ->
+            // release() instead of use{}: MediaMetadataRetriever is AutoCloseable only from Android 10.
+            val m = android.media.MediaMetadataRetriever()
+            try {
                 m.setDataSource(f.path)
                 "${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)}x" +
                     "${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)} " +
                     "audio=${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)} " +
                     "br=${m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)}"
-            }
+            } finally { m.release() }
         }.getOrDefault("?")
         Log.d(TAG, "record done err=${e.error} ${e.recordingStats.recordedDurationNanos / 1_000_000}ms ${f.length()}B $info")
         if (recording) { recording = false; controls.setRecording(false) }
@@ -1359,6 +1446,8 @@ class MainActivity : AppCompatActivity() {
         enrichExecutor.shutdown()
         runCatching { cameraExecutor.awaitTermination(1000, TimeUnit.MILLISECONDS) }
         runCatching { enrichExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS) }
+        // After plate reading has stopped: a plate read in the last moment is still written.
+        runCatching { plateLogger.close() }
         tracker.clear()
         objTracker.clear()
         detBuf?.recycle(); detBuf = null

@@ -25,9 +25,7 @@
 &nbsp;&nbsp;
 <a href="https://jeaxwdd.github.io/TrafficAI/"><img src="https://img.shields.io/badge/iPhone-Open_in_Safari-000000?style=for-the-badge&logo=apple&logoColor=white" alt="iPhone: Open in Safari" height="44"></a>
 
-<br> 
-
-It runs more smoothly on Android because it operates via a website on iPhone
+<br>
 
 **📱 Now on iPhone, no App Store needed.**<br>
 Open the [web app][web] in **Safari** → allow the camera → **Share → Add to Home Screen**.<br>
@@ -287,12 +285,17 @@ It replays a video through the real detection, tracking and warning pipeline, wi
 
 <details><summary><b>Does it work on iPhone?</b></summary>
 
-Yes, as a web app with no App Store and no install file. Open the [web app][web] in Safari, then use **Share → Add to Home Screen**. It runs the same detection, tracking and warning logic with the same YOLOv8 models, in the browser on the phone. Plate text is read by a small on-device ONNX OCR model, because ML Kit is not available on the web. On iPhone it uses a single CPU thread, so detection may be a bit slower than in the Android app.
+Yes, as a web app with no App Store and no install file. Open the [web app][web] in Safari, then use **Share → Add to Home Screen**. It runs the same detection, tracking and warning logic with the same YOLOv8 models, in the browser on the phone. Plate text is read by the same small on-device ONNX OCR model as in the Android app. On iPhone it uses a single CPU thread, so detection may be a bit slower than in the Android app.
 </details>
 
 <details><summary><b>Does it need an internet connection?</b></summary>
 
-No. Detection, tracking and plate reading all run on the phone. The `INTERNET` permission in the APK is added by Google's ML Kit library, not by TrafficAI code. The iPhone web app needs the internet only once, to download the app and its models (~26 MB); after that it also opens offline.
+No. Detection, tracking and plate reading all run on the phone, and the APK has no internet permission at all. The iPhone web app needs the internet only once, to download the app and its models (~26 MB); after that it also opens offline.
+</details>
+
+<details><summary><b>Does it keep the plates it reads?</b></summary>
+
+On Android, briefly. Every confirmed plate (read the same way at least twice) is written to `Documents/TrafficAI/plakalar.csv` (time, plate, position in the recording) with a photo of the vehicle in `Pictures/TrafficAI/Plakalar/`, for example to note a car that drives off after an accident. Nothing leaves the phone, and every record is deleted automatically within 24 hours, also when the app is closed.
 </details>
 
 <details><summary><b>Which plates can it read?</b></summary>
@@ -334,7 +337,7 @@ Issues and pull requests are welcome. Please test changes with the on-device har
 
 ## 📄 License
 
-**GNU AGPL-3.0.** The bundled YOLOv8 weights by [Ultralytics](https://github.com/ultralytics/ultralytics) are AGPL-3.0. ONNX Runtime and ONNX Runtime Web are MIT. The plate OCR model used by the iPhone web app ([fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) `cct_s_v2_global`) is MIT. AndroidX and CameraX are Apache-2.0. ML Kit is covered by Google's terms.
+**GNU AGPL-3.0.** The bundled YOLOv8 weights by [Ultralytics](https://github.com/ultralytics/ultralytics) are AGPL-3.0. ONNX Runtime and ONNX Runtime Web are MIT. The plate OCR model ([fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) `cct_s_v2_global`) is MIT. AndroidX, CameraX and WorkManager are Apache-2.0.
 
 Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt). Both apps also show them in-app: quality button (top right) → **About & licenses**.
 
@@ -574,7 +577,7 @@ Full texts: [`LICENSE`](LICENSE) (AGPL-3.0), [`NOTICE`](NOTICE) and [`THIRD_PART
 
 It helps other drivers and developers find the project.
 
-<sub>Built with Kotlin · CameraX · ONNX Runtime · YOLOv8 · ML Kit · ONNX Runtime Web (iPhone)</sub>
+<sub>Built with Kotlin · CameraX · ONNX Runtime · YOLOv8 · ONNX Runtime Web (iPhone)</sub>
 
 </div>
 

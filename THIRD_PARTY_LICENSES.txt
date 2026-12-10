@@ -11,13 +11,11 @@ Components and where they are used:
   YOLOv8n detection weights (Ultralytics)           AGPL-3.0       Android, iPhone
   License-plate detector weights (YOLOv8 based)     AGPL-3.0       Android, iPhone
   ONNX Runtime / ONNX Runtime Web (Microsoft)       MIT            Android, iPhone
-  fast-plate-ocr model cct_s_v2_global (ankandrew)  MIT            iPhone (web)
+  fast-plate-ocr model cct_s_v2_global (ankandrew)  MIT            Android, iPhone
   AndroidX, CameraX, AppCompat, Lifecycle (Google)  Apache-2.0     Android
   Kotlin stdlib, kotlinx-coroutines (JetBrains)     Apache-2.0     Android
-  ML Kit Text Recognition (Google)                  ML Kit Terms   Android
 
 The AGPL-3.0 text is in the LICENSE file.
-ML Kit Terms of Service: https://developers.google.com/ml-kit/terms
 
 
 ==============================================================================

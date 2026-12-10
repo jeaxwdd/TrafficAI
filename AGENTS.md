@@ -23,14 +23,21 @@ Output: `app/build/outputs/apk/release/app-release.apk` (the version on the phon
 
 - `app/src/main/java/com/trafficai/lpr/MainActivity.kt` — CameraX: Preview + VideoCapture only (NO ImageAnalysis:
   on LIMITED devices a 3rd stream dropped the video to 720p). The detection frame comes from the preview TextureView (grabPreview, 720p),
-  ~5 Hz on an empty road / ~15 Hz normally. Recording: VideoCapture + OverlayEffect (HUD on the GPU) + microphone, 1080p->720p->480p automatically
+  ~10 Hz on an empty road / ~15 Hz normally; when the phone reports thermal MODERATE ~6 Hz, SEVERE ~4 Hz (also while recording). Recording: VideoCapture + OverlayEffect (HUD on the GPU) + microphone, 1080p->720p->480p automatically
 - `ml/YoloDetector.kt` — YOLOv8 ONNX detector (vehicles + plates), output decoding independent of layout
-- `ml/PlateOcr.kt` — ML Kit OCR + TR plate pattern validation
-- `track/VehicleTracker.kt` — alpha-beta tracking; filter state (state) is separate from the screen box (box), the box approaches the prediction smoothly
+- `ml/PlateOcr.kt` — plate OCR: `plate_ocr.onnx` (same model as web; ML Kit removed: it read 0 plates on the same video)
+- `ml/PlateRules.kt` — TR plate validation (`parse`) + voting (`bestPlate`), pure Kotlin; web port `web/plate.js`
+- `track/CameraShake.kt` — camera (hand shake) shift at preview rate from a 72x128 frame; trackers `shift()` boxes with it
+- `track/VehicleTracker.kt` — alpha-beta tracking; filter state (state) is separate from the screen box (box), the box approaches the prediction smoothly.
+  Camera shift: `shift()` moves boxes at once; `update(dets, frameTime, cam)` gets `cam()` from grab time, so shake during detection is not velocity
 - `ui/HudRenderer.kt` — shared HUD drawing for preview and video
 - `ui/ControlsView.kt` — REC/STOP/SAVE + hide arrow, animated
 - `util/Framing.kt` — portrait 9:16 frame capacity and label text size
 - `util/GallerySaver.kt` — `Movies/TrafficAI` via MediaStore
+- `util/PlateLogger.kt` — every confirmed plate (2+ consistent reads) is written automatically: `Documents/TrafficAI/plakalar.csv`
+  (time;plate;video offset if recording;photo) + vehicle photo `Pictures/TrafficAI/Plakalar/TrafficAI_plaka_*.jpg`; same plate not again within 60 s.
+  Deleted within 24 h: `prune` keeps 23 h, runs at startup and hourly via WorkManager (also when the app is closed).
+  Logs `PLATELOG`, `PLATEPRUNE`; tests: `--ez platelog true` (with selftestvid), `--ez prunetest true` (prunes as if 24 h passed)
 
 ## Assets
 
@@ -52,21 +59,28 @@ the `web/` folder is served as-is from a static HTTPS host (GitHub Pages / Netli
 - Tests: `node web/test.mjs`; a video instead of the camera in the browser: `index.html?src=<video.mp4>` (logs `perf`, `PLATE`, `record done`).
 - On GitHub the web app lives in `docs/` and is served by GitHub Pages (main branch, `/docs`).
 
+## Tests
+
+- Shared plate cases: `testdata/plate_cases.tsv` is read by both `web/test.mjs` (`node web/test.mjs`) and
+  `app/src/test/.../PlateRulesTest.kt` (`./gradlew testReleaseUnitTest`). A plate rule change goes in both ports + this file.
+- Git: the signing key (`*.jks`, `keystore.properties`) is git-ignored; a backup is in `Documents/TrafficAI-imza-yedek/`.
+
 ## Device testing
 
 `adb shell am start -n com.trafficai.lpr/.MainActivity --ez selftest true [--es selftestimg <jpg>] [--es selftestvid <mp4>]`
 (video under `/data/local/tmp`, chmod 644). Recording test: `--ez rectest true` (log `record done` with resolution/audio/bitrate).
 `--ez dump true` writes HUD frames under `/sdcard/Download/gif/`; in tests detection is delayed by 2 frames (realistic).
-Log tag `TrafficAI` (`perf`, `PLATE`, `SELFTEST`, `TRACKTEST`).
+Log tag `TrafficAI` (`perf`, `PLATE`, `SELFTEST`, `TRACKTEST`). TRACKTEST `rjit` = box wobble relative to the scene
+(what the eye sees); A/B flags: `--ez noshake true` (no shake compensation).
 
 ## Rules
 
 - Small button at the top right: menu of supported quality x FPS (SharedPreferences "camera": quality, fps).
-- Pedestrian: thin white corners + small arrow above the head. Animal (COCO 15-19 -> 16): white ellipse + warning when in our path. Vehicle label 2nd line: MOVING/STOPPED; when our own vehicle moves (background difference, `updateEgoMotion`, EGO_ON/OFF) it is relative: a vehicle whose box grows fast is STOPPED, the others MOVING. A plate is shown only after at least 2 consistent reads (bestPlate).
+- Pedestrian: thin white corners + small arrow above the head. Animal (COCO 15-19 -> 16): white ellipse + warning when in our path. Vehicle label 2nd line: MOVING/STOPPED; when our own vehicle moves (background difference, `updateEgoMotion`, EGO_ON/OFF) it is relative: a vehicle whose box grows (growth > 0.08/s) is STOPPED, the others MOVING (unreliable while walking: needs our own speed, e.g. GPS). A plate is shown only after at least 2 consistent reads (bestPlate).
 - STOP sign (COCO 11) is drawn only after it passes the color check (red >=35% + white text, 3 frames).
 - The language cannot be changed while recording (recreate would cut the recording).
 - Tracking: adaptive gain (0.3 for noise-sized differences, posGain 0.9 for large ones), 3% dead band on velocity, velocity right from the second detection, the screen box is predicted LEAD_MS (preview latency) ahead. Tests use video time (testClock).
-- Collision warning: a close vehicle box in the lane straight ahead (x 0.40-0.60) that grows fast (Track.growth > 0.6/s, ~0.3 s EMA, from the raw detection height). Quiet for 1.5 s after a zoom.
+- Collision warning: a close vehicle box in our lane (x laneCenter ±0.10; while driving the lane bends with the turn, `yawFlow`) that grows fast (Track.growth > 0.6/s = least-squares slope of ln(width/height) over the last 0.7 s of raw detections; a single box jump cannot trigger it). Quiet for 1.5 s after a zoom.
 - Vehicle label is one line inside the box (#id plate distance), without a background. Boxes never show the class name.
 - A motorcycle/bicycle rider is not a pedestrian; their box joins the vehicle. A rider counts only when horizontally over the vehicle with feet at body level (a pedestrian standing beside it does not count); even if the motorcycle is missed, a person 80%+ inside the tracked motorcycle+rider box is tracked as a motorcycle (3). A traffic light is drawn only when a lit lamp is found.
 - Vehicle boxes are white; red only for emphasis/warnings. Non-vehicle objects have no text and are thinner.

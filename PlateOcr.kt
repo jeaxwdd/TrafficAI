@@ -1,143 +1,74 @@
 package com.trafficai.lpr.ml
 
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
-import android.graphics.RectF
-import android.os.SystemClock
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import java.util.concurrent.TimeUnit
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
- * Plate OCR: ML Kit (on-device). The crop is upscaled; the result is validated line by line
- * against the TR plate rule (province code 01-81, letter/digit layout).
+ * Plate OCR, same engine as the web version: fast-plate-ocr ONNX (`plate_ocr.onnx`, 128x64 RGB uint8,
+ * 10 character slots). Replaced ML Kit: on the same test video ML Kit read 0 plates, this one several.
+ * The result is validated with [PlateRules.parse].
  */
-class PlateOcr : AutoCloseable {
+class PlateOcr(context: Context) : AutoCloseable {
 
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val contrast = ColorMatrixColorFilter(ColorMatrix().apply {
-        setSaturation(0f)
-        postConcat(
-            ColorMatrix(
-                floatArrayOf(
-                    1.7f, 0f, 0f, 0f, -90f,
-                    0f, 1.7f, 0f, 0f, -90f,
-                    0f, 0f, 1.7f, 0f, -90f,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-        )
-    })
+    private val env = OrtEnvironment.getEnvironment()
+    private val session: OrtSession = env.createSession(
+        context.assets.open("plate_ocr.onnx").use { it.readBytes() },
+        OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(2)
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+        }
+    )
+    private val ocrPixels = IntArray(OCR_W * OCR_H)
+    private val ocrBuf: ByteBuffer = ByteBuffer.allocateDirect(OCR_W * OCR_H * 3).order(ByteOrder.nativeOrder())
 
-    private val nonAlnum = Regex("[^A-Z0-9]")
-    private val candidate = Regex("\\d{2}[A-Z]{1,3}\\d{2,4}")
-
-    fun read(plateCrop: Bitmap, deadline: Long = 0L): String? {
+    fun read(plateCrop: Bitmap): String? {
         if (plateCrop.width < 16 || plateCrop.height < 8) return null
-        // ML Kit cannot read characters under ~20 px high; the plate is scaled to
-        // ~400 px wide (characters ~50 px).
-        val scale = (400f / plateCrop.width).coerceIn(1f, 6f)
-        val w = (plateCrop.width * scale).toInt()
-        val h = (plateCrop.height * scale).toInt()
-        for (variant in 0..1) {
-            if (deadline > 0L && SystemClock.elapsedRealtime() > deadline) break
-            val r = runVariant(plateCrop, w, h, variant)
-            if (r != null) return r
-        }
-        return null
+        return readOnnx(session, plateCrop)
     }
 
-    private fun runVariant(src: Bitmap, w: Int, h: Int, variant: Int): String? {
-        // Margin around the edges: ML Kit drops characters touching the border.
-        val pad = h / 3
-        val up = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
-        val c = Canvas(up)
-        c.drawColor(android.graphics.Color.WHITE)
-        paint.colorFilter = if (variant == 1) contrast else null
-        c.drawBitmap(src, null, RectF(pad.toFloat(), pad.toFloat(), (pad + w).toFloat(), (pad + h).toFloat()), paint)
-        paint.colorFilter = null
-
-        val task = recognizer.process(InputImage.fromBitmap(up, 0))
-        val result = try {
-            Tasks.await(task, 1000, TimeUnit.MILLISECONDS)
-        } catch (t: Throwable) {
-            null
-        } finally {
-            if (task.isComplete) up.recycle()
-        } ?: return null
-
-        // Single line first, then the full text (for two-line plates).
-        val texts = ArrayList<String>()
-        for (b in result.textBlocks) for (l in b.lines) texts.add(l.text)
-        texts.add(result.text)
-        for (raw in texts) {
-            val p = parse(raw)
-            if (p != null) return p
-        }
-        return null
-    }
-
-    /** Extracts a valid TR plate from raw text; null otherwise. */
-    internal fun parse(raw: String): String? {
-        var s = raw.uppercase().replace(nonAlnum, "")
-        // The "TR" on the blue strip sometimes sticks to the start of the plate.
-        if (s.startsWith("TR") && s.length >= 9) s = s.substring(2)
-        if (s.length < 5) return null
-        for (cand in listOf(s, fixConfusions(s))) {
-            for (m in candidate.findAll(cand)) {
-                if (valid(m.value)) return m.value
+    /** Same as web ocrRead(): argmax per slot, '_' = empty slot, low-confidence reads dropped. */
+    private fun readOnnx(session: OrtSession, src: Bitmap): String? {
+        val small = Bitmap.createScaledBitmap(src, OCR_W, OCR_H, true)
+        small.getPixels(ocrPixels, 0, OCR_W, 0, 0, OCR_W, OCR_H)
+        if (small !== src) small.recycle()
+        ocrBuf.clear()
+        for (c in ocrPixels) { ocrBuf.put((c shr 16).toByte()); ocrBuf.put((c shr 8).toByte()); ocrBuf.put(c.toByte()) }
+        ocrBuf.rewind()
+        val text = StringBuilder()
+        var minConf = 1f
+        OnnxTensor.createTensor(env, ocrBuf, longArrayOf(1, OCR_H.toLong(), OCR_W.toLong(), 3), OnnxJavaType.UINT8).use { input ->
+            session.run(mapOf(session.inputNames.first() to input)).use { out ->
+                val t = out.get(0) as OnnxTensor
+                val shape = t.info.shape
+                val slots = shape[1].toInt(); val n = shape[2].toInt()
+                val probs = FloatArray(slots * n).also { t.floatBuffer.get(it) }
+                for (s in 0 until slots) {
+                    var best = 0
+                    for (k in 1 until n) if (probs[s * n + k] > probs[s * n + best]) best = k
+                    val ch = OCR_ALPHABET[best]
+                    if (ch == '_') continue
+                    text.append(ch)
+                    minConf = minOf(minConf, probs[s * n + best])
+                }
             }
         }
-        return null
-    }
-
-    private fun valid(p: String): Boolean {
-        val city = p.substring(0, 2).toIntOrNull() ?: return false
-        if (city !in 1..81) return false
-        val letters = p.drop(2).takeWhile { it.isLetter() }
-        val digits = p.length - 2 - letters.length
-        if (letters.any { it == 'Q' || it == 'W' || it == 'X' }) return false
-        return when (letters.length) {
-            1 -> digits == 4
-            2 -> digits == 3 || digits == 4
-            3 -> digits == 2 || digits == 3
-            else -> false
-        }
-    }
-
-    /**
-     * Fixes positions where OCR mixes up letters and digits: the first two characters
-     * and everything after the last letter must be digits, the middle letters.
-     */
-    private fun fixConfusions(s: String): String {
-        val chars = s.toCharArray()
-        for (i in 0 until minOf(2, chars.size)) chars[i] = TO_DIGIT[chars[i]] ?: chars[i]
-        var firstDigitAfter = -1
-        for (i in 2 until chars.size) {
-            if (chars[i].isDigit() && i > 2) { firstDigitAfter = i; break }
-            chars[i] = TO_LETTER[chars[i]] ?: chars[i]
-        }
-        if (firstDigitAfter > 0) {
-            for (i in firstDigitAfter until chars.size) chars[i] = TO_DIGIT[chars[i]] ?: chars[i]
-        }
-        return String(chars)
+        return if (minConf >= OCR_MIN_CONF) PlateRules.parse(text.toString()) else null
     }
 
     override fun close() {
-        recognizer.close()
+        session.close()
     }
 
     companion object {
-        private val TO_DIGIT = mapOf(
-            'O' to '0', 'Q' to '0', 'D' to '0', 'U' to '0', 'I' to '1', 'L' to '1',
-            'Z' to '2', 'S' to '5', 'B' to '8', 'G' to '6', 'T' to '7'
-        )
-        private val TO_LETTER = mapOf('0' to 'O', '1' to 'I', '2' to 'Z', '5' to 'S', '8' to 'B', '6' to 'G')
+        private const val OCR_W = 128
+        private const val OCR_H = 64
+        private const val OCR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        private const val OCR_MIN_CONF = 0.4f
     }
 }

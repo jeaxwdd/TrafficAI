@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.animation.OvershootInterpolator
@@ -43,7 +44,7 @@ class ControlsView @JvmOverloads constructor(
     private val btnZoomOut = button("\u2212", 0xFFFFFFFF.toInt())
     private val btnZoomIn = button("+", 0xFFFFFFFF.toInt())
     private val btnLang = button(context.getString(R.string.btn_lang), 0xFF7FE7FF.toInt())
-    private val btnQuality = button("1080p\n30", 0xE6FFFFFF.toInt()).apply { textSize = 8f }
+    private val btnQuality = button("1080p\n30", 0xE6FFFFFF.toInt()).apply { fit(8f, 2) }
     private val zoomLabel = TextView(context)
     private val toggle = TextView(context)
 
@@ -82,7 +83,7 @@ class ControlsView @JvmOverloads constructor(
         zoomLabel.text = "1.0x"
         zoomLabel.gravity = Gravity.CENTER
         zoomLabel.setTextColor(0xE6FFFFFF.toInt())
-        zoomLabel.textSize = 9.5f
+        zoomLabel.fit(9.5f)
         zoomLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
         zoomLabel.contentDescription = context.getString(R.string.a11y_zoom_level, zoomLabel.text)
         zoomLabel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -147,7 +148,7 @@ class ControlsView @JvmOverloads constructor(
     private fun button(label: String, accent: Int): TextView = TextView(context).apply {
         text = label
         gravity = Gravity.CENTER
-        textSize = 9.5f
+        fit(9.5f, label.lines().size)
         setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
         setTextColor(accent)
         background = rounded(0x1AFFFFFF, dp(16).toFloat(), accent and 0x66FFFFFF)
@@ -159,6 +160,16 @@ class ControlsView @JvmOverloads constructor(
                 if (hasFocus) 0xFFFFFFFF.toInt() else accent and 0x66FFFFFF
             )
         }
+    }
+
+    /**
+     * The buttons have a fixed size: with the largest system font the label used to wrap ("KAYI/T").
+     * Now it follows the font size but shrinks to fit on its line(s).
+     */
+    private fun TextView.fit(maxSp: Float, lines: Int = 1) {
+        maxLines = lines
+        val px = { sp: Float -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics).toInt() }
+        setAutoSizeTextTypeUniformWithConfiguration(px(5f), maxOf(px(5f) + 1, px(maxSp)), 1, TypedValue.COMPLEX_UNIT_PX)
     }
 
     private fun rounded(color: Int, radius: Float, strokeColor: Int): GradientDrawable =

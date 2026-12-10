@@ -20,8 +20,8 @@ android {
         applicationId = "com.trafficai.lpr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "4.1"
+        versionCode = 33
+        versionName = "4.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             // Emulator testing only: ./gradlew assembleRelease -Pemu
@@ -90,5 +90,6 @@ dependencies {
     implementation("androidx.camera:camera-effects:$camerax")
 
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    testImplementation("junit:junit:4.13.2")
 }

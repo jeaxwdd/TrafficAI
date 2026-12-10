@@ -52,8 +52,11 @@
   #quality { --a: rgba(255,255,255,.9); position: absolute; right: 10px; top: 74px; width: 50px; height: 38px;
     font-size: 8px; border-radius: 12px; background: rgba(10,10,10,.7); border-color: rgba(255,255,255,.33); }
   #quality.hide { visibility: hidden; }
+  #gps { --a: rgba(255,255,255,.9); position: absolute; right: 66px; top: 74px; width: 50px; height: 38px;
+    font-size: 9px; border-radius: 12px; background: rgba(10,10,10,.7); border-color: rgba(255,255,255,.33); }
+  #gps.on { --a: #34c759; color: #34c759; background: rgba(52,199,89,.2); border-color: #34c759; }
   #zpill.hide { display: none; }
-  #menu { position: absolute; right: 10px; top: 116px; min-width: 150px; padding: 6px 0; background: rgba(20,20,20,.96);
+  #menu { position: absolute; right: 10px; top: 116px; z-index: 5; min-width: 150px; padding: 6px 0; background: rgba(20,20,20,.96);
     border: 1px solid rgba(255,255,255,.25); border-radius: 14px; display: none; font-size: 12px; font-weight: normal; }
   #menu.open { display: block; }
   #menu .t { padding: 4px 14px 6px; color: rgba(255,255,255,.5); font-size: 10px; letter-spacing: .1em; }
@@ -105,6 +108,7 @@
   </div>
   <button id="quality" class="btn hide">1080p
 30</button>
+  <button id="gps" class="btn">GPS</button>
   <div id="menu" role="menu"></div>
   <div id="row">
     <div id="zpill" class="pill hide">

@@ -65,6 +65,47 @@ function updateGrowth(t, dw, dh, frameTime) {
   t.growth = clampN(Math.max((n * sxw - sx * sw) / den, (n * sxh - sx * sh) / den), -3, 3);
 }
 
+/** Port of MotionRules.kt: GPS own-speed hysteresis (m/s) and MOVING from our GPS speed. */
+export const EGO_STOP = 1.0, EGO_GO = 2.0;
+/** GPS speed brought to "now" (fix age <= 1.5 s made up for with acceleration); below 0.5 m/s = 0. */
+export function speedNow(speedMs, accel, ageS) {
+  const v = speedMs + accel * Math.min(1.5, Math.max(0, ageS));
+  return v < 0.5 ? 0 : v;
+}
+/** Tunnel / lost GPS: last speed kept while the image says we move, falls to 0 (3 s) when it says we stopped. */
+export function deadReckon(heldMs, imageMoving, dtS) {
+  return imageMoving ? heldMs : heldMs * Math.exp(-Math.min(5, Math.max(0, dtS)) / 3);
+}
+/** In our lane: sideways offset from our lane center under 1.5 m. */
+export const inLane = (offsetPx, distM, focalPx) => focalPx > 0 && Math.abs((offsetPx * distM) / focalPx) < 1.5;
+/** Following too close: time gap under 2 s (off above 2.5 s), only above 30 km/h. */
+export function headwayClose(wasClose, egoMs, distM) {
+  if (Number.isNaN(egoMs) || egoMs < 8.3 || distM <= 0.5) return false;
+  const gap = distM / egoMs;
+  return wasClose ? gap < 2.5 : gap < 2;
+}
+/** Acceleration between two GPS speeds (m/s^2), smoothed and capped. */
+export function gpsAccel(prevAccel, prevSpeed, speed, dtS) {
+  if (dtS <= 0.05 || dtS > 3 || Number.isNaN(prevSpeed)) return 0;
+  const a = Math.min(5, Math.max(-8, (speed - prevSpeed) / dtS));
+  return prevAccel * 0.5 + a * 0.5;
+}
+/**
+ * A still object expands around the frame center at v_ego / Z: along our heading its own speed is
+ * ego - growth*Z, across it (vx - offset*growth)*Z/focal. vx is camera-shift compensated (px/ms).
+ */
+export function ownSpeed(egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx) {
+  const along = egoMs - growth * distM;
+  const across = ((vxPxPerMs * 1000 - offsetPx * growth) * distM) / focalPx;
+  return Math.hypot(along, across);
+}
+
+export function movingByGps(wasMoving, egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx) {
+  const own = ownSpeed(egoMs, growth, distM, vxPxPerMs, offsetPx, focalPx);
+  const on = Math.max(2.5, 0.35 * egoMs);
+  return wasMoving ? own > on * 0.7 : own > on;
+}
+
 export class Track {
   constructor(id) {
     this.id = id;
@@ -77,7 +118,7 @@ export class Track {
     this.plate = null; this.plateVotes = new Map(); this.plateAttempts = 0; this.lastPlateAt = 0;
     this.colorName = null; this.colorVotes = new Map();
     this.thumb = null; this.thumbScore = 0;
-    this.moving = false; this.distanceM = 0;
+    this.moving = false; this.distanceM = 0; this.speedMs = NaN; // speedMs: own speed from our GPS speed
     this.bestScore = 0; this.bestAt = 0;
     this.danger = false; this.growth = 0;
     this.sizeHist = []; // [time, ln w, ln h] of the last GROWTH_WINDOW_MS: growth is their slope
@@ -92,6 +133,7 @@ export class VehicleTracker {
   constructor({ maxMissed = 6, strictClass = false, posGain = 0.55, sizeGain = 0.3, displayTau = 70, maxDrawn = 8, clock = () => performance.now() } = {}) {
     Object.assign(this, { maxMissed, strictClass, posGain, sizeGain, displayTau, maxDrawn, clock });
     this.egoMoving = false;
+    this.egoSpeed = NaN; this.focalPx = 0; this.frameCx = 0; // GPS: own speed m/s, focal (with zoom), frame center x
     this.tracks = [];
     this.nextId = 1;
     this.camX = 0; this.camY = 0; // cumulative camera (hand shake) shift, frame px
@@ -209,7 +251,18 @@ export class VehicleTracker {
     t.lastSeen = frameTime;
     const speed = Math.hypot(t.vx, t.vy) * 1000; // px/s
     const ref = Math.max(R.w(t.state), 40);
-    if (this.egoMoving) {
+    // GPS: the vehicle's own speed (also at a standstill: then it is just its image motion in metres).
+    if (Number.isNaN(this.egoSpeed) || this.focalPx <= 0 || t.sizeHist.length < 3 || t.distanceM <= 0.5) t.speedMs = NaN;
+    else {
+      const v = ownSpeed(this.egoSpeed, t.growth, t.distanceM, t.vx, R.cx(t.state) - this.frameCx, this.focalPx);
+      t.speedMs = Number.isNaN(t.speedMs) ? v : t.speedMs * 0.7 + v * 0.3;
+    }
+    if (this.egoMoving && !Number.isNaN(this.egoSpeed) && this.focalPx > 0) {
+      // GPS knows our speed: each vehicle's own speed from its expansion and distance.
+      if (t.sizeHist.length >= 3 && t.distanceM > 0.5) {
+        t.moving = movingByGps(t.moving, this.egoSpeed, t.growth, t.distanceM, t.vx, R.cx(t.state) - this.frameCx, this.focalPx);
+      }
+    } else if (this.egoMoving) {
       // While we move: a vehicle moving with us stays in place, a parked vehicle grows fast.
       t.moving = t.moving ? t.growth < 0.08 : t.growth < 0.03; // regression growth: walking toward a car 8 m away is ~0.17/s
     } else {

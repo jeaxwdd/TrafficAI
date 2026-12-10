@@ -1,8 +1,9 @@
 // Port of MainActivity.kt (iPhone Safari / PWA). Everything runs on the device; no image goes to a server.
-import { VehicleTracker, R, CameraShake } from './tracker.js';
+import { VehicleTracker, R, CameraShake, EGO_STOP, EGO_GO, speedNow, gpsAccel, deadReckon, inLane, headwayClose } from './tracker.js';
+import { findCountry, mph, langFor } from './country.js';
 import { HudRenderer, capacity } from './hud.js';
-import { parsePlate, bestPlate } from './plate.js';
-import { t, toggleLang } from './i18n.js';
+import { parsePlate, bestPlate, setPlateCountry } from './plate.js';
+import { t, toggleLang, setAutoLang } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -10,6 +11,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 const params = new URLSearchParams(location.search);
+/** Test: ?gps=<m/s> pretends the GPS reports this speed (with ?src= videos). */
+const TEST_GPS = params.has('gps') ? +params.get('gps') : NaN;
+/** Test: ?gpscut=<s> -> the test GPS is lost after that many seconds (tunnel). */
+const TEST_GPS_CUT = +(params.get('gpscut') || 0) * 1000;
+// GPS speed is on by default (location is required anyway); the GPS button turns it off.
+let gpsOn = localStorage.getItem('gps') !== '0', gpsWatch = null, gpsSpeed = NaN, gpsAt = 0, gpsAcc = 0, lastFix = null, gpsMoving = false; // gpsAt: fix time (epoch ms)
 const UA = navigator.userAgent;
 /**
  * iPhone/iPad (every iOS browser is WebKit) and desktop Safari: multithreaded WASM
@@ -33,7 +40,7 @@ const FOCAL_RATIO = 0.75;
 
 // ---------- UI ----------
 const stage = $('stage'), video = $('cam'), hudCanvas = $('hud'), hctx = hudCanvas.getContext('2d');
-const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality') };
+const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality'), gps: $('gps') };
 const statusEl = $('status');
 
 const hud = new HudRenderer();
@@ -59,6 +66,7 @@ function applyTexts() {
   btn.lang.textContent = t('btn_lang'); btn.lang.ariaLabel = t('a11y_language');
   btn.zout.ariaLabel = t('a11y_zoom_out'); btn.zin.ariaLabel = t('a11y_zoom_in');
   btn.quality.ariaLabel = t('a11y_quality');
+  btn.gps.ariaLabel = t(gpsOn ? 'a11y_gps_on' : 'a11y_gps_off');
   btn.toggle.ariaLabel = t(controlsHidden ? 'a11y_show_controls' : 'a11y_hide_controls');
   $('hintTitle').textContent = t('install_title');
   $('hintSub').textContent = t('install_sub');
@@ -379,6 +387,18 @@ async function runDetection(t0, cam = null) {
   for (const s of all) if (s.classId === 11 && s.score >= 0.5 && boxW(s) >= boxH(s) * 0.75 && boxW(s) <= boxH(s) * 1.33) objs.push(s);
 
   updateEgoMotion(egoCells, dets, objs);
+  // With GPS our own motion is known: it replaces the background estimate (which mixed up
+  // passing traffic with our own motion: MOVING at a stop, STOPPED while driving).
+  const ego = gpsSpeedMs(imgEgo);
+  if (!Number.isNaN(ego)) {
+    gpsMoving = gpsMoving ? ego > EGO_STOP : ego > EGO_GO;
+    egoMoving = gpsMoving;
+    tracker.egoMoving = gpsMoving;
+  }
+  const focal = FOCAL_RATIO * Math.max(W, H);
+  tracker.egoSpeed = ego;
+  tracker.focalPx = focal * Math.max(1, zoomShown());
+  tracker.frameCx = W / 2;
   const tracks = tracker.update(dets, t0, cam);
   const others = objTracker.update(objs, t0, cam);
   let pedWarn = false, animalWarn = false;
@@ -419,11 +439,18 @@ async function runDetection(t0, cam = null) {
     tr.danger = near && tr.growth > (tr.danger ? 0.3 : 0.6) && now() > zoomQuietUntil;
     if (tr.danger) fcw = true;
   }
-  const focal = FOCAL_RATIO * Math.max(W, H);
   for (const tr of tracks) {
-    const dm = distanceMeters(R.w(tr.state), R.h(tr.state), focal, zoomShown());
+    const dm = distanceMeters(R.w(tr.state), R.h(tr.state), focal, zoomShown(), tr.classId);
     tr.distanceM = tr.distanceM <= 0.5 ? dm : tr.distanceM * 0.8 + dm * 0.2;
   }
+  // Following distance: nearest vehicle in our lane (sideways offset in metres), time gap < 2 s for 2 s.
+  const fz = focal * Math.max(1, zoomShown()), lanePx = laneCenter() * W;
+  let lead = null;
+  for (const tr of tracks) if (tr.hits >= 3 && tr.distanceM > 0.5 && inLane(R.cx(tr.state) - lanePx, tr.distanceM, fz) && (!lead || tr.distanceM < lead.distanceM)) lead = tr;
+  hwClose = headwayClose(hwClose, ego, lead ? lead.distanceM : 0);
+  if (!hwClose) hwSince = 0; else if (!hwSince) hwSince = t0;
+  const headwayWarn = hwClose && t0 - hwSince >= 2000;
+  const headwayS = lead && ego > 0.5 ? lead.distanceM / ego : NaN;
   if (frameCount++ % 30 === 0) {
     console.log(`perf cam=${fpsEma | 0}fps det=${detFpsEma | 0}fps ${detMs | 0}ms n=${dets.length} trk=${tracks.length} ${W}x${H} ego=${egoEma.toFixed(1)}/${egoMoving}`);
   }
@@ -439,14 +466,17 @@ async function runDetection(t0, cam = null) {
     pedWarning: pedWarn,
     fcwWarning: fcw,
     animalWarning: animalWarn,
+    gpsKmh: !gpsOn && Number.isNaN(TEST_GPS) ? -1 : ego * 3.6, // -1 off, NaN searching
+    gpsEstimated, mph: mph(country), headwayWarning: headwayWarn, headwayS,
   };
-  window.__trafficai = { stats, detMs, detFps: detFpsEma, egoMoving, tracks: shown, objects: objTracker.snapshot() };
+  window.__trafficai = { stats, country, detMs, detFps: detFpsEma, egoMoving, tracks: shown, objects: objTracker.snapshot() };
 }
 
 /** Distance: focalPx * realWidth / boxWidth (side view ~4.4 m, front/back ~1.8 m). */
-function distanceMeters(bw, bh, focalPx, zoom) {
+function distanceMeters(bw, bh, focalPx, zoom, classId = 2) {
   if (bw <= 4 || focalPx <= 0) return 0;
-  const realWidth = bw / Math.max(1, bh) > 2.2 ? 4.4 : 1.8;
+  // Bus / truck from behind ~2.5 m wide (the GPS rule needs the distance).
+  const realWidth = bw / Math.max(1, bh) > 2.2 ? 4.4 : classId === 5 || classId === 7 ? 2.5 : 1.8;
   return clamp((focalPx * Math.max(1, zoom) * realWidth) / bw, 0, 250);
 }
 
@@ -460,7 +490,7 @@ function clampRect(b, w, h) {
 }
 
 // ---------- Our own vehicle's motion: frame-to-frame change of the background outside objects ----------
-let egoPrev = null, egoEma = 0, egoMoving = false;
+let egoPrev = null, egoEma = 0, egoMoving = false, imgEgo = false;
 /** Cell-average luminance from the detector's letterbox pixels (no extra canvas readback: slow on iOS). */
 function egoCellsOf(lb) {
   const px = new Uint8ClampedArray(lb.buf);
@@ -497,7 +527,8 @@ function updateEgoMotion(cur, dets, objs) {
   }
   if (n < 60) return;
   egoEma = egoEma * 0.85 + (sum / n) * 0.15;
-  egoMoving = egoMoving ? egoEma > EGO_OFF : egoEma > EGO_ON;
+  imgEgo = imgEgo ? egoEma > EGO_OFF : egoEma > EGO_ON; // background estimate, kept apart from the GPS override
+  egoMoving = imgEgo;
   tracker.egoMoving = egoMoving;
 }
 
@@ -894,11 +925,129 @@ function showQualityMenu() {
   menu.classList.add('open');
 }
 
+// ---------- GPS: own speed (HUD + MOVING / STOPPED) ----------
+
+let tunnelSpeed = NaN, gpsLostAt = 0, lastEgoAt = 0, gpsEstimated = false, hwClose = false, hwSince = 0;
+const bootAt = now();
+/**
+ * Own speed (m/s); NaN when the GPS is off or has had no fix for 2 min. When the fix is lost
+ * (tunnel) the speed is estimated from the last one and the image motion (gpsEstimated).
+ */
+function gpsSpeedMs(imageMoving) {
+  const tn = now();
+  const dt = lastEgoAt ? (tn - lastEgoAt) / 1000 : 0;
+  lastEgoAt = tn;
+  let fresh = NaN;
+  if (!Number.isNaN(TEST_GPS)) fresh = TEST_GPS_CUT && tn - bootAt > TEST_GPS_CUT ? NaN : TEST_GPS;
+  else {
+    // Standing still the phone sends fixes rarely (iOS: none at all): 0 holds up to 10 min (driving, fixes come every second).
+    const age = Date.now() - gpsAt;
+    if (gpsOn && age < (gpsSpeed < 1 ? 600000 : 3000)) fresh = speedNow(gpsSpeed, gpsAcc, age / 1000);
+  }
+  if (!Number.isNaN(fresh)) { tunnelSpeed = fresh; gpsLostAt = 0; gpsEstimated = false; return fresh; }
+  if ((gpsOn || !Number.isNaN(TEST_GPS)) && !Number.isNaN(tunnelSpeed)) {
+    if (!gpsLostAt) gpsLostAt = tn;
+    if (tn - gpsLostAt < 120000) { tunnelSpeed = deadReckon(tunnelSpeed, imageMoving, dt); gpsEstimated = true; return tunnelSpeed; }
+  }
+  tunnelSpeed = NaN; gpsEstimated = false;
+  return NaN;
+}
+
+// ---------- Country (each launch, from the location; only the code is kept) ----------
+let country = null;
+function applyCountry(code, fromLocation) {
+  country = code;
+  setPlateCountry(code);
+  // The language follows the country only from a real location and only while the user has not picked one.
+  if (fromLocation && setAutoLang(langFor(code))) applyTexts();
+}
+
+/**
+ * Location is required: resolves once it is granted (and the country found, or given up after 10 s);
+ * while it is refused the screen asks for it and the app does not open.
+ */
+function requireLocation() {
+  localStorage.removeItem('country'); // each launch the old country is deleted and found again
+  applyCountry((navigator.language.split('-')[1] || '').toUpperCase() || null, false);
+  return new Promise((resolve) => {
+    const ask = () => {
+      if (!navigator.geolocation) { setStatus(t('loc_gate'), ask); return; }
+      navigator.geolocation.getCurrentPosition(async (p) => {
+        setStatus('');
+        try {
+          const map = await (await fetch('countries.json')).json();
+          const code = findCountry(map, p.coords.latitude, p.coords.longitude);
+          if (code) { localStorage.setItem('country', code); applyCountry(code, true); console.log(`COUNTRY ${code}`); }
+        } catch (e) { console.warn('country', e); }
+        resolve();
+      }, (e) => {
+        if (e.code === 1) setStatus(t('loc_gate'), ask); // denied: blocked until allowed
+        else resolve(); // allowed but no fix yet (indoors): open, country from the language for now
+      }, { enableHighAccuracy: false, maximumAge: 30 * 60000, timeout: 10000 });
+    };
+    ask();
+  });
+}
+
+function onFix(p) {
+  const c = p.coords, prev = lastFix;
+  lastFix = { lat: c.latitude, lon: c.longitude, at: p.timestamp, acc: c.accuracy };
+  let v = c.speed; // Doppler speed from the chip (iOS: CoreLocation), the most accurate
+  if (v == null || v < 0 || Number.isNaN(v)) {
+    // No Doppler speed: from two fixes, only if they are precise enough.
+    // Without them (indoors): standing still if the image says so, otherwise unknown
+    // (it used to stay on GPS SEARCHING for good).
+    if (!prev || p.timestamp <= prev.at || c.accuracy > 25) { if (imgEgo) return; v = 0; }
+    else {
+      const rad = Math.PI / 180, dLat = (c.latitude - prev.lat) * rad, dLon = (c.longitude - prev.lon) * rad;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(prev.lat * rad) * Math.cos(c.latitude * rad) * Math.sin(dLon / 2) ** 2;
+      const d = 12742000 * Math.asin(Math.sqrt(a));
+      // A jump within the two fixes' uncertainty is not motion (indoors the position wanders ~20 m).
+      v = d <= c.accuracy + prev.acc ? 0 : d / ((p.timestamp - prev.at) / 1000);
+    }
+  }
+  // A poor fix (indoors: position ±40-50 m) gives a false speed of up to ~3 m/s at rest
+  // (iOS has no speed accuracy, so the position accuracy stands in for it).
+  const poor = !(c.accuracy <= 30);
+  if (poor && v < 3) v = 0;
+  // Fix time (not arrival), so its age is made up for in gpsSpeedMs; only from good fixes.
+  gpsAcc = poor ? 0 : gpsAccel(gpsAcc, gpsSpeed, v, (p.timestamp - gpsAt) / 1000);
+  gpsSpeed = v; gpsAt = p.timestamp;
+}
+
+function startGps() {
+  if (!gpsOn || gpsWatch != null) return;
+  if (!navigator.geolocation) { toast(t('toast_gps_disabled')); setGps(false, true); return; }
+  gpsWatch = navigator.geolocation.watchPosition(onFix, (e) => {
+    if (e.code === 3) return; // timeout: just no new fix yet (standing still / indoors), not "GPS off"
+    toast(t(e.code === 1 ? 'toast_gps_denied' : 'toast_gps_disabled'));
+    if (e.code === 1) setGps(false, true);
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+}
+
+function stopGps() {
+  if (gpsWatch != null) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null; gpsSpeed = NaN; lastFix = null;
+}
+
+function setGps(on, quiet = false) {
+  gpsOn = on;
+  localStorage.setItem('gps', on ? '1' : '0');
+  btn.gps.classList.toggle('on', on);
+  btn.gps.ariaLabel = t(on ? 'a11y_gps_on' : 'a11y_gps_off');
+  if (on) startGps(); else stopGps();
+  if (!quiet) toast(t(on ? 'toast_gps_on' : 'toast_gps_off'));
+}
+btn.gps.classList.toggle('on', gpsOn);
+// Battery: no GPS while the page is hidden.
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopGps(); else startGps(); });
+
 // ---------- Events ----------
 btn.rec.onclick = () => { keepAwake(); startRecording(); };
 btn.stop.onclick = () => stopRecording();
 btn.save.onclick = () => saveVideo();
 btn.quality.onclick = (e) => { e.stopPropagation(); showQualityMenu(); };
+btn.gps.onclick = () => setGps(!gpsOn);
 btn.zout.onclick = () => applyZoom(zoomShown() - 0.5);
 btn.zin.onclick = () => applyZoom(zoomShown() + 0.5);
 btn.lang.onclick = () => {
@@ -914,6 +1063,7 @@ btn.toggle.onclick = () => {
   $('row').classList.toggle('hidden', controlsHidden);
   btn.toggle.classList.toggle('up', controlsHidden);
   btn.quality.style.visibility = controlsHidden ? 'hidden' : '';
+  btn.gps.style.visibility = btn.quality.style.visibility;
   $('menu').classList.remove('open');
   applyTexts();
 };
@@ -1075,6 +1225,8 @@ async function boot() {
   idb('readonly', (s) => s.get('last')).then((b) => { if (b && b.size > 1024 && !lastBlob) { lastBlob = b; setSaveReady(true); } }).catch(() => {});
 
   await ensureIsolation();
+  await requireLocation();
+  startGps();
   setStatus(t('status_loading'));
   let models;
   try {

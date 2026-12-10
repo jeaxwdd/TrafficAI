@@ -30,12 +30,15 @@ export class HudRenderer {
     ctx.save();
     ctx.lineCap = 'butt';
     this.topBar(w, h, stats, recording);
+    this.mph = !!stats.mph;
+    this.speed(w, h, stats.gpsKmh ?? -1, !!stats.gpsEstimated);
     for (const o of objects) this.object(w, h, o, map);
     this.placed = [];
     for (const tr of [...tracks].sort((a, b) => b.area - a.area)) this.track(w, h, tr, map);
     if (stats.fcwWarning) this.warning(w, h, t('hud_fcw_warning'));
     else if (stats.pedWarning) this.warning(w, h, t('hud_ped_warning'));
     else if (stats.animalWarning) this.warning(w, h, t('hud_animal_warning'));
+    else if (stats.headwayWarning) this.warning(w, h, t('hud_headway_warning', stats.headwayS));
     if (showHost) {
       this.hostPanel(w, h, stats);
       this.recentReads(w, h, tracks);
@@ -79,6 +82,32 @@ export class HudRenderer {
     this.font(h * 0.0122);
     this.text(clockText(), w * 0.022, barH * 0.8, DIM);
     this.text(t('hud_counts', s.vehicles, s.moving, s.plates), w * 0.978, barH * 0.8, DIM, 'right');
+  }
+
+  /** GPS speed at the top left, under the top bar (also burned into the video). */
+  speedText(kmh) { return Math.round(this.mph ? kmh / 1.609344 : kmh); }
+  unit() { return t(this.mph ? 'hud_mph' : 'hud_kmh'); }
+
+  speed(w, h, kmh, estimated = false) {
+    if (kmh < 0) return;
+    const L = Math.max(w, h);
+    const top = w > h ? h * 0.065 + L * 0.0135 + L * 0.012 : h * 0.072 + L * 0.008;
+    const x = w * 0.022;
+    this.shadow(true);
+    if (Number.isNaN(kmh)) {
+      this.font(L * 0.012, true);
+      this.text(t('hud_gps_wait'), x, top + L * 0.014, DIM);
+    } else {
+      // Tunnel: estimated speed, dimmed with "~" and a "no GPS" note under it.
+      const num = (estimated ? '~' : '') + this.speedText(kmh);
+      this.font(L * 0.034, true);
+      this.text(num, x, top + L * 0.03, estimated ? DIM : WHITE);
+      const nx = x + this.c.measureText(num).width + L * 0.006;
+      this.font(L * 0.011);
+      this.text(this.unit(), nx, top + L * 0.03, DIM);
+      if (estimated) this.text(t('hud_gps_lost'), x, top + L * 0.046, DIM);
+    }
+    this.shadow(false);
   }
 
   corners(b, len, color, width) {
@@ -132,7 +161,10 @@ export class HudRenderer {
       if (tr.moving) { c.fillStyle = 'rgba(255,255,255,0.8)'; c.fill(); }
       else { c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = d; c.stroke(); }
       this.font(fs2);
-      this.text(t(tr.moving ? 'hud_moving' : 'hud_stopped'), dx + dotR * 2.2, sy, 'rgba(255,255,255,0.7)');
+      let state = t(tr.moving ? 'hud_moving' : 'hud_stopped');
+      // GPS: its own speed, rounded to 5 km/h (the distance estimate is only ~±25%).
+      if (tr.moving && tr.speedMs >= 0) state += `  ~${Math.round(this.speedText(tr.speedMs * 3.6) / 5) * 5} ${this.unit()}`;
+      this.text(state, dx + dotR * 2.2, sy, 'rgba(255,255,255,0.7)');
       r.b = sy + 2 * d;
     }
     this.shadow(false);

@@ -20,6 +20,18 @@ const S = {
     hud_bottom: (v, m, p, c, f, z) => `LPR // ARAC ${v}  HAR ${m}  PLK ${p}  KAP ${c}  FPS ${f}  ZOOM ${z.toFixed(1)}x`,
     btn_rec: 'KAYIT', btn_stop: 'DUR', btn_save: 'KAYDET', btn_lang: 'EN',
     a11y_quality: 'Video kalitesi ve FPS',
+    hud_mph: 'MPH',
+    hud_gps_lost: 'GPS YOK // TAHMINI',
+    hud_headway_warning: (s) => `TAKIP MESAFESI KISA // ${s.toFixed(1)} SN`,
+    loc_gate: 'Konum izni gerekli. TrafficAI konum olmadan acilmaz: ulkene gore ayarlar (plaka bicimi, hiz birimi, dil) ve GPS hizi icin. Konum telefondan cikmaz, yalnizca ulke kodu saklanir.\nIzin vermek icin dokun (reddettiysen: Ayarlar > Safari > Konum).',
+    a11y_gps_on: 'GPS hiz acik, kapatmak icin dokun',
+    a11y_gps_off: 'GPS hiz kapali, acmak icin dokun',
+    toast_gps_on: 'GPS acildi // hiz ve HAREKETLI/DURAN GPS ile',
+    toast_gps_off: 'GPS kapatildi',
+    toast_gps_denied: 'Konum izni gerekli',
+    toast_gps_disabled: 'Konum alinamadi // ayarlardan konumu ac',
+    hud_kmh: 'KM/SA',
+    hud_gps_wait: 'GPS ARANIYOR',
     a11y_record_start: 'Video kaydını başlat',
     a11y_record_stop: 'Video kaydını durdur',
     a11y_save_video: 'Videoyu kaydet',
@@ -76,6 +88,18 @@ const S = {
     hud_bottom: (v, m, p, c, f, z) => `LPR // VEH ${v}  MOV ${m}  PLT ${p}  CAP ${c}  FPS ${f}  ZOOM ${z.toFixed(1)}x`,
     btn_rec: 'REC', btn_stop: 'STOP', btn_save: 'SAVE', btn_lang: 'TR',
     a11y_quality: 'Video quality and FPS',
+    hud_mph: 'MPH',
+    hud_gps_lost: 'NO GPS // ESTIMATED',
+    hud_headway_warning: (s) => `FOLLOWING TOO CLOSE // ${s.toFixed(1)} S`,
+    loc_gate: 'Location permission required. TrafficAI does not open without it: it sets things up for your country (plate format, speed unit, language) and gives the GPS speed. Your location never leaves the phone; only the country code is kept.\nTap to allow (if you denied it: Settings > Safari > Location).',
+    a11y_gps_on: 'GPS speed on, tap to turn off',
+    a11y_gps_off: 'GPS speed off, tap to turn on',
+    toast_gps_on: 'GPS on // speed and MOVING/STOPPED from GPS',
+    toast_gps_off: 'GPS off',
+    toast_gps_denied: 'Location permission required',
+    toast_gps_disabled: 'No location // turn location on in settings',
+    hud_kmh: 'KM/H',
+    hud_gps_wait: 'GPS SEARCHING',
     a11y_record_start: 'Start video recording',
     a11y_record_stop: 'Stop video recording',
     a11y_save_video: 'Save video',
@@ -118,7 +142,17 @@ const S = {
   },
 };
 
-let lang = localStorage.getItem('lang') === 'en' ? 'en' : 'tr';
+// 'lang' = picked with the TR/EN button; 'lang_auto' = from the country (only while nothing is picked).
+let lang = (localStorage.getItem('lang') ?? localStorage.getItem('lang_auto')) === 'en' ? 'en' : 'tr';
+/** Language from the country; false when the user picked one or nothing changes. */
+export function setAutoLang(l) {
+  if (localStorage.getItem('lang') != null) return false;
+  localStorage.setItem('lang_auto', l);
+  if (l === lang) return false;
+  lang = l;
+  document.documentElement.lang = lang;
+  return true;
+}
 
 export const t = (key, ...args) => {
   const v = S[lang][key];

@@ -1,14 +1,15 @@
 // node web/test.mjs — checks plate parsing and tracking logic.
 import assert from 'node:assert/strict';
 import { parsePlate, bestPlate } from './plate.js';
-import { VehicleTracker } from './tracker.js';
+import { findCountry, mph, trPlates, langFor } from './country.js';
+import { VehicleTracker, movingByGps, ownSpeed, speedNow, gpsAccel, deadReckon, inLane, headwayClose } from './tracker.js';
 
 // Shared plate cases (Android PlateRulesTest.kt reads the same file).
 import { readFileSync } from 'node:fs';
 for (const line of readFileSync(new URL('../testdata/plate_cases.tsv', import.meta.url), 'utf8').split(/\r?\n/)) {
   if (!line.trim() || line.startsWith('#')) continue;
   const [kind, input, want] = line.split('\t');
-  const got = kind === 'parse' ? parsePlate(input) : bestPlate(new Map(input.split(',').map((kv) => { const [k, v] = kv.split('='); return [k, +v]; })));
+  const got = kind === 'parse' ? parsePlate(input, 'TR') : kind === 'parseG' ? parsePlate(input, 'US') : kind.startsWith('parse.') ? parsePlate(input, kind.slice(6)) : bestPlate(new Map(input.split(',').map((kv) => { const [k, v] = kv.split('='); return [k, +v]; })));
   assert.equal(got, want === '-' ? null : want, line);
 }
 assert.equal(bestPlate(new Map([['34ABC123', 2], ['34ABC128', 1], ['06A1234', 1]])), '34ABC123'); // a near read supports it
@@ -91,4 +92,55 @@ console.log('shake ok');
   assert.ok(still < 0.6, `still car growth ${still}`);
   assert.ok(approach > 0.8, `approaching car growth ${approach}`);
   console.log(`growth ok (still max ${still.toFixed(2)}, approach ${approach.toFixed(2)})`);
+}
+
+// GPS MOVING / STOPPED (same cases as MotionRulesTest.kt; focal 1000 px).
+{
+  const m = (was, ego, g, dist, vx = 0, off = 0) => movingByGps(was, ego, g, dist, vx, off, 1000);
+  assert.equal(m(false, 15, 0.75, 20), false, 'parked ahead');
+  assert.equal(m(false, 15, 0.75, 24), false, 'parked, distance off by 20%');
+  assert.equal(m(false, 15, 0, 20), true, 'driving with us');
+  assert.equal(m(false, 15, 0.4, 20), true, 'slower car ahead');
+  assert.equal(m(false, 15, 15 / 30, 30), false, 'parked 30 m');
+  assert.equal(m(false, 15, 25 / 30, 30), true, 'oncoming');
+  assert.equal(m(false, 15, 0.75, 20, 0.225, 300), false, 'parked at the curb');
+  assert.equal(m(false, 15, 0.75, 20, 0.4, 0), true, 'crossing');
+  assert.equal(m(true, 15, 0.55, 20), true, 'hysteresis keeps MOVING');
+  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.01, `${msg}: ${a}`);
+  near(ownSpeed(15, 0, 20, 0, 0, 1000), 15, 'speed of a car with us');
+  near(ownSpeed(15, 0.75, 20, 0.225, 300, 1000), 0, 'speed of a parked car');
+  near(ownSpeed(15, 25 / 30, 30, 0, 0, 1000), 10, 'speed of an oncoming car');
+  near(speedNow(10, 2, 1), 12, 'fix age made up for');
+  near(speedNow(10, 2, 5), 13, 'age capped');
+  near(speedNow(0.3, 0, 0.5), 0, 'standing still is 0');
+  near(speedNow(2, -8, 1), 0, 'never negative');
+  near(gpsAccel(0, 10, 12, 1), 1, 'accel smoothed');
+  near(gpsAccel(1, 10, 20, 5), 0, 'accel reset after a gap');
+  console.log('gps motion rules ok');
+}
+
+// Country lookup (same cases as CountryTest.kt) and per-country settings.
+{
+  const map = JSON.parse(readFileSync(new URL('./countries.json', import.meta.url), 'utf8'));
+  for (const line of readFileSync(new URL('../testdata/country_cases.tsv', import.meta.url), 'utf8').split(/\r?\n/)) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const [lat, lon, want] = line.split('\t');
+    assert.equal(findCountry(map, +lat, +lon), want === '-' ? null : want, line);
+  }
+  assert.ok(mph('US') && !mph('TR') && trPlates(null) && !trPlates('DE') && langFor('DE') === 'en' && langFor('TR') === 'tr');
+  console.log('country ok');
+}
+
+// Tunnel and following distance (same cases as MotionRulesTest.kt).
+{
+  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.01, `${msg}: ${a}`);
+  near(deadReckon(20, true, 1), 20, 'tunnel holds speed');
+  near(deadReckon(20, false, 3), 20 * Math.exp(-1), 'tunnel speed falls when stopped');
+  assert.equal(inLane(30, 20, 1000), true);
+  assert.equal(inLane(175, 20, 1000), false);
+  assert.equal(headwayClose(false, 20, 30), true);
+  assert.equal(headwayClose(false, 20, 45), false);
+  assert.equal(headwayClose(true, 20, 45), true);
+  assert.equal(headwayClose(false, 5, 3), false);
+  console.log('tunnel / headway ok');
 }

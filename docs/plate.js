@@ -33,8 +33,144 @@ function fixConfusions(s) {
   return ch.join('');
 }
 
-/** Valid TR plate from raw text; null otherwise. */
-export function parsePlate(raw) {
+/** Country from the location (ISO code); null = unknown (Turkish rules). */
+let plateCountry = null;
+export const setPlateCountry = (c) => { plateCountry = c; };
+
+/** Outside Turkey: 4-10 letters/digits with at least one of each; the 2-read vote filters misreads. */
+export function parseGeneric(raw) {
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length < 4 || s.length > 10 || !/[0-9]/.test(s) || !/[A-Z]/.test(s)) return null;
+  return s;
+}
+
+/** Valid plate from raw text (TR format in Turkey, the country's formats in Europe); null otherwise. */
+export function parsePlate(raw, country = plateCountry) {
+  if (country == null || country === 'TR') return parseTr(raw);
+  return FORMATS[country] ? parseFormat(raw, country) : parseGeneric(raw);
+}
+
+/**
+ * Port of PlateRules.FORMATS: current plate formats per European country (letters/digits only).
+ * L = letter, D = digit, X = either, [..] = one of these letters; {n} / {n,m} / ? = how many.
+ */
+export const FORMATS = {
+  DE: ['L{2,5}D{1,4}[EH]?'],
+  AT: ['L{1,2}D{1,5}L{1,3}', 'L{2,7}D{1,3}', 'L{2}D{4,5}'],
+  CH: ['L{2}D{1,6}'],
+  LI: ['L{2}D{1,5}'],
+  FR: ['L{2}D{3}L{2}', 'D{1,4}L{1,3}D{2}'],
+  IT: ['L{2}D{3}L{2}'],
+  SM: ['LD{4}', 'L{2}D{3}'],
+  ES: ['D{4}[BCDFGHJKLMNPRSTVWXYZ]{3}'],
+  PT: ['L{2}D{2}L{2}', 'D{2}L{2}D{2}', 'D{4}L{2}', 'L{2}D{4}'],
+  NL: ['L{2}D{4}', 'D{4}L{2}', 'D{2}L{2}D{2}', 'L{2}D{2}L{2}', 'L{4}D{2}', 'D{2}L{4}',
+    'D{2}L{3}D', 'DL{3}D{2}', 'L{2}D{3}L', 'LD{3}L{2}', 'L{3}D{2}L', 'DL{2}D{3}', 'D{3}L{2}D'],
+  BE: ['DL{3}D{3}', '[O]L{3}D{3}', 'L{3}D{3}'],
+  LU: ['L{2}D{4}'],
+  GB: ['L{2}D{2}L{3}', 'LD{1,3}L{3}', 'L{3}D{1,3}L', 'L{3}D{1,4}'],
+  IE: ['D{2,3}L{1,2}D{1,6}'],
+  DK: ['L{2}D{5}'],
+  NO: ['L{2}D{4,5}'],
+  SE: ['L{3}D{2}X'],
+  FI: ['L{2,3}D{1,3}'],
+  IS: ['L{2}XD{2}'],
+  PL: ['L{2,3}X{4,5}'],
+  CZ: ['DLXD{4}'],
+  SK: ['L{2}D{3}L{2}'],
+  HU: ['L{3}D{3}', 'L{4}D{3}', 'L{2}D{4}'],
+  SI: ['L{2}X{4,5}'],
+  HR: ['L{2}D{3,4}L{1,2}'],
+  RO: ['L{1,2}D{2,3}L{3}'],
+  BG: ['L{1,2}D{4}L{1,2}'],
+  GR: ['L{3}D{4}'],
+  CY: ['L{3}D{3}'],
+  MT: ['L{3}D{3}'],
+  EE: ['D{3}L{3}'],
+  LV: ['L{2}D{1,4}'],
+  LT: ['L{3}D{3}'],
+  RS: ['L{2}D{3,5}L{2}'],
+  BA: ['LD{2}LD{3}'],
+  ME: ['L{4}D{3}'],
+  MK: ['L{2}D{4}L{2}'],
+  AL: ['L{2}D{3}L{2}'],
+  XK: ['D{5}L{2}'],
+  MD: ['L{3}D{3}'],
+  UA: ['L{2}D{4}L{2}'],
+  BY: ['D{4}L{2}D'],
+};
+
+/** Country letters on the blue EU strip: OCR sometimes reads them in front of the plate. */
+const BAND = { DE: 'D', AT: 'A', CH: 'CH', FR: 'F', IT: 'I', ES: 'E', PT: 'P', NL: 'NL', BE: 'B', LU: 'L', GB: 'UK',
+  IE: 'IRL', DK: 'DK', NO: 'N', SE: 'S', FI: 'FIN', PL: 'PL', CZ: 'CZ', SK: 'SK', HU: 'H', SI: 'SLO', HR: 'HR', RO: 'RO',
+  BG: 'BG', GR: 'GR', CY: 'CY', MT: 'M', EE: 'EST', LV: 'LV', LT: 'LT', RS: 'SRB', BA: 'BIH', ME: 'MNE', MK: 'NMK',
+  AL: 'AL', MD: 'MD', UA: 'UA', BY: 'BY', IS: 'IS', XK: 'RKS' };
+
+const compiled = new Map();
+function compile(p) {
+  if (compiled.has(p)) return compiled.get(p);
+  const out = [];
+  for (let i = 0; i < p.length;) {
+    let kind, set = null;
+    if (p[i] === '[') { const e = p.indexOf(']', i); set = p.slice(i + 1, e); kind = 'L'; i = e + 1; } else kind = p[i++];
+    let min = 1, max = 1;
+    if (p[i] === '?') { min = 0; i++; } else if (p[i] === '{') {
+      const e = p.indexOf('}', i), parts = p.slice(i + 1, e).split(',');
+      min = +parts[0]; max = +(parts[1] ?? parts[0]); i = e + 1;
+    }
+    out.push({ kind, set, min, max });
+  }
+  compiled.set(p, out);
+  return out;
+}
+const accepts = (tok, c) => tok.kind === 'D' ? isDigit(c) : tok.kind === 'L' ? isLetter(c) && (!tok.set || tok.set.includes(c)) : isDigit(c) || isLetter(c);
+
+/** Best match to a format, fixing letter/digit mix-ups where the format says which belongs (cost 1 each). */
+function match(s, toks) {
+  const rec = (i, t) => {
+    if (t === toks.length) return i === s.length ? ['', 0] : null;
+    const tok = toks[t];
+    let best = null, sb = '', cost = 0;
+    for (let k = 0; ; k++) {
+      if (k >= tok.min) {
+        const r = rec(i + k, t + 1);
+        if (r && (!best || cost + r[1] < best[1])) best = [sb + r[0], cost + r[1]];
+      }
+      if (k === tok.max || i + k >= s.length) break;
+      const ch = s[i + k];
+      let fixed = accepts(tok, ch) ? ch : tok.kind === 'D' ? TO_DIGIT[ch] : tok.kind === 'L' ? TO_LETTER[ch] : undefined;
+      if (fixed === undefined || !accepts(tok, fixed)) break;
+      if (fixed !== ch) cost++;
+      sb += fixed;
+    }
+    return best;
+  };
+  return rec(0, 0);
+}
+
+/** The plate in one of the country's formats: no fix under 6 characters, 1 from 6, 2 from 8. */
+export function parseFormat(raw, country) {
+  const formats = FORMATS[country];
+  if (!formats) return parseGeneric(raw);
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length < 4) return null;
+  const cands = [s];
+  const b = BAND[country];
+  if (b && s.startsWith(b) && s.length - b.length >= 4) cands.push(s.slice(b.length));
+  let best = null;
+  for (const c of cands) {
+    for (const f of formats) {
+      const m = match(c, compile(f));
+      if (!m || m[1] > (m[0].length >= 8 ? 2 : m[0].length >= 6 ? 1 : 0)) continue; // more fixes made random text fit
+      if (!/[0-9]/.test(m[0]) || !/[A-Z]/.test(m[0])) continue;
+      if (!best || m[1] < best[1]) best = m;
+    }
+    if (best && best[1] === 0) break; // exact fit without dropping the strip letters wins
+  }
+  return best ? best[0] : null;
+}
+
+function parseTr(raw) {
   let s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
   // The "TR" on the blue strip sometimes sticks to the start of the plate.
   if (s.startsWith('TR')) s = s.slice(2);

@@ -1,3 +1,4 @@
+import { MORE } from './i18n-more.js';
 // Port of strings.xml (values / values-en). Default TR (like LocaleHelper).
 
 const p2 = (n) => String(n).padStart(2, '0');
@@ -18,7 +19,7 @@ const S = {
     hud_match_conf: (c) => `ESLESME // GUVEN ${c.toFixed(2)}`,
     hud_recent_reads: 'SON OKUMALAR',
     hud_bottom: (v, m, p, c, f, z) => `LPR // ARAC ${v}  HAR ${m}  PLK ${p}  KAP ${c}  FPS ${f}  ZOOM ${z.toFixed(1)}x`,
-    btn_rec: 'KAYIT', btn_stop: 'DUR', btn_save: 'KAYDET', btn_lang: 'EN',
+    btn_rec: 'KAYIT', btn_stop: 'DUR', btn_save: 'KAYDET', lang_title: 'Dil',
     a11y_quality: 'Video kalitesi ve FPS',
     hud_mph: 'MPH',
     hud_gps_lost: 'GPS YOK // TAHMINI',
@@ -72,6 +73,13 @@ const S = {
     about_licenses: 'Lisanslar',
     about_close: 'Kapat',
     cc_title: 'Plaka ülkesi',
+    btn_plates: 'PLAKA',
+    a11y_plates: 'Kaydedilen plakalar',
+    plates_title: 'Kaydedilen plakalar',
+    plates_where: (n) => `${n} plaka · yalnızca bu cihazda (tarayıcı belleği) saklanır, 24 saat içinde silinir. CSV ile dışa aktarabilirsin.`,
+    plates_empty: 'Henüz kaydedilen plaka yok. Bir plaka en az 2 kez aynı okununca buraya eklenir.',
+    plates_csv: 'CSV indir',
+    plates_rec: (o) => `kayıt ${o}`,
     cc_note: 'Ülke konumuna göre otomatik seçilir. Başka bir ülkenin plakasını okumak için buradan seç. Uygulama yeniden açılınca yine konuma göre seçilir. Listede plakası okunabilen ülkeler var: Türkiye ve 42 Avrupa ülkesi.',
     cc_auto: (c) => `Otomatik (konuma göre): ${c}`,
     toast_country: (c) => `Plaka ülkesi: ${c}`,
@@ -91,7 +99,7 @@ const S = {
     hud_match_conf: (c) => `MATCH // CONF ${c.toFixed(2)}`,
     hud_recent_reads: 'RECENT READS',
     hud_bottom: (v, m, p, c, f, z) => `LPR // VEH ${v}  MOV ${m}  PLT ${p}  CAP ${c}  FPS ${f}  ZOOM ${z.toFixed(1)}x`,
-    btn_rec: 'REC', btn_stop: 'STOP', btn_save: 'SAVE', btn_lang: 'TR',
+    btn_rec: 'REC', btn_stop: 'STOP', btn_save: 'SAVE', lang_title: 'Language',
     a11y_quality: 'Video quality and FPS',
     hud_mph: 'MPH',
     hud_gps_lost: 'NO GPS // ESTIMATED',
@@ -145,6 +153,13 @@ const S = {
     about_licenses: 'Licenses',
     about_close: 'Close',
     cc_title: 'Plate country',
+    btn_plates: 'PLATES',
+    a11y_plates: 'Saved plates',
+    plates_title: 'Saved plates',
+    plates_where: (n) => `${n} plates · kept only on this device (browser storage), deleted within 24 hours. Export them as CSV.`,
+    plates_empty: 'No saved plates yet. A plate is added here once it is read the same way at least twice.',
+    plates_csv: 'Download CSV',
+    plates_rec: (o) => `rec ${o}`,
     cc_note: "The country is picked automatically from your location. To read another country's plates, pick it here. When the app opens again it follows the location again. The list has the countries whose plates the app can read: Turkey and 42 European countries.",
     cc_auto: (c) => `Automatic (location): ${c}`,
     toast_country: (c) => `Plate country: ${c}`,
@@ -152,11 +167,20 @@ const S = {
   },
 };
 
-// 'lang' = picked with the TR/EN button; 'lang_auto' = from the country (only while nothing is picked).
-let lang = (localStorage.getItem('lang') ?? localStorage.getItem('lang_auto')) === 'en' ? 'en' : 'tr';
+/** App languages by their own names (same list as Android's LocaleHelper.LANGS). */
+export const LANGS = {
+  tr: 'Türkçe', en: 'English', es: 'Español', zh: '中文', hi: 'हिन्दी', ar: 'العربية', fr: 'Français', de: 'Deutsch',
+  it: 'Italiano', pt: 'Português', ru: 'Русский', pl: 'Polski', nl: 'Nederlands', uk: 'Українська', ro: 'Română',
+  el: 'Ελληνικά', sv: 'Svenska',
+};
+
+// 'lang' = picked in the language list; 'lang_auto' = from the country (only while nothing is picked).
+const known = (l) => (l in LANGS ? l : null);
+let lang = known(localStorage.getItem('lang')) ?? known(localStorage.getItem('lang_auto')) ?? 'tr';
+document.documentElement.lang = lang;
 /** Language from the country; false when the user picked one or nothing changes. */
 export function setAutoLang(l) {
-  if (localStorage.getItem('lang') != null) return false;
+  if (localStorage.getItem('lang') != null || !known(l)) return false;
   localStorage.setItem('lang_auto', l);
   if (l === lang) return false;
   lang = l;
@@ -164,13 +188,30 @@ export function setAutoLang(l) {
   return true;
 }
 
+/** Fills Android format specifiers (%1$s, %2$02d, %1$.2f, %.1f) of the generated translations. */
+function fmt(s, args) {
+  let next = 0;
+  return s.replace(/%(?:(\d+)\$)?(0?\d+)?(?:\.(\d+))?([sdf])/g, (_, pos, width, prec, type) => {
+    const a = args[pos ? +pos - 1 : next++];
+    if (type === 'f') return Number(a).toFixed(prec ? +prec : 6);
+    if (type === 'd') return String(Math.trunc(a)).padStart(width ? +width : 0, width?.startsWith('0') ? '0' : ' ');
+    return String(a);
+  });
+}
+
 export const t = (key, ...args) => {
-  const v = S[lang][key];
+  const own = S[lang]?.[key];
+  if (own !== undefined) return typeof own === 'function' ? own(...args) : own;
+  const more = MORE[lang]?.[key];
+  if (more !== undefined) return fmt(more, args);
+  const v = S.en[key]; // not translated: English
   return typeof v === 'function' ? v(...args) : v;
 };
 export const getLang = () => lang;
-export function toggleLang() {
-  lang = lang === 'tr' ? 'en' : 'tr';
+/** Picked in the language list: kept, and the country no longer changes it. */
+export function setLang(l) {
+  if (!known(l)) return;
+  lang = l;
   localStorage.setItem('lang', lang);
   document.documentElement.lang = lang;
 }

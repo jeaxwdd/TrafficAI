@@ -5,7 +5,9 @@
 const MPH = new Set(['US', 'GB', 'LR', 'PR', 'VI', 'GU', 'AS', 'MP', 'IM', 'JE', 'GG']);
 export const mph = (code) => MPH.has(code);
 export const trPlates = (code) => code == null || code === 'TR';
-export const langFor = (code) => (code == null || code === 'TR' ? 'tr' : 'en');
+/** Country -> app language (one of LANGS in i18n.js); English elsewhere. Same table as Android's Country.kt. */
+const LANG = { AE: 'ar', AO: 'pt', AR: 'es', AT: 'de', BE: 'fr', BF: 'fr', BH: 'ar', BJ: 'fr', BO: 'es', BR: 'pt', BY: 'ru', CD: 'fr', CG: 'fr', CH: 'de', CI: 'fr', CL: 'es', CM: 'fr', CN: 'zh', CO: 'es', CR: 'es', CU: 'es', CV: 'pt', CY: 'el', DE: 'de', DO: 'es', DZ: 'ar', EC: 'es', EG: 'ar', ES: 'es', FR: 'fr', GA: 'fr', GN: 'fr', GQ: 'es', GR: 'el', GT: 'es', GW: 'pt', HK: 'zh', HN: 'es', HT: 'fr', IN: 'hi', IQ: 'ar', IT: 'it', JO: 'ar', KG: 'ru', KW: 'ar', KZ: 'ru', LB: 'ar', LI: 'de', LU: 'fr', LY: 'ar', MA: 'ar', MC: 'fr', MD: 'ro', MG: 'fr', ML: 'fr', MO: 'zh', MR: 'ar', MX: 'es', MZ: 'pt', NE: 'fr', NI: 'es', NL: 'nl', OM: 'ar', PA: 'es', PE: 'es', PL: 'pl', PR: 'es', PS: 'ar', PT: 'pt', PY: 'es', QA: 'ar', RO: 'ro', RU: 'ru', SA: 'ar', SD: 'ar', SE: 'sv', SG: 'zh', SM: 'it', SN: 'fr', SR: 'nl', ST: 'pt', SV: 'es', SY: 'ar', TD: 'fr', TG: 'fr', TL: 'pt', TN: 'ar', TR: 'tr', TW: 'zh', UA: 'uk', UY: 'es', VA: 'it', VE: 'es', YE: 'ar' };
+export const langFor = (code) => (code == null ? 'tr' : LANG[code] ?? 'en');
 
 function inRing(r, x, y) {
   let c = false;

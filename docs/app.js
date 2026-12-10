@@ -3,7 +3,12 @@ import { VehicleTracker, R, CameraShake, EGO_STOP, EGO_GO, speedNow, gpsAccel, d
 import { findCountry, mph, langFor } from './country.js';
 import { HudRenderer, capacity } from './hud.js';
 import { parsePlate, bestPlate, setPlateCountry, FORMATS } from './plate.js';
-import { t, toggleLang, setAutoLang, getLang } from './i18n.js';
+import { t, setLang, setAutoLang, getLang, LANGS } from './i18n.js';
+import { logPlate, recentPlates, platesCsv } from './platelog.js';
+
+// The HUD canvas uses the label font only once it is loaded (a canvas does not trigger the download itself).
+document.fonts?.load('600 16px "Chakra Petch"');
+document.fonts?.load('700 16px "Chakra Petch"');
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -40,7 +45,7 @@ const FOCAL_RATIO = 0.75;
 
 // ---------- UI ----------
 const stage = $('stage'), video = $('cam'), hudCanvas = $('hud'), hctx = hudCanvas.getContext('2d');
-const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality'), gps: $('gps'), cc: $('cc') };
+const btn = { rec: $('rec'), stop: $('stop'), save: $('save'), lang: $('lang'), zout: $('zout'), zin: $('zin'), toggle: $('toggle'), quality: $('quality'), gps: $('gps'), cc: $('cc'), plates: $('plates') };
 const statusEl = $('status');
 
 const hud = new HudRenderer();
@@ -52,7 +57,7 @@ const objTracker = new VehicleTracker({ strictClass: true, posGain: 0.95, sizeGa
 let stats = { vehicles: 0, moving: 0, plates: 0, fps: 0, capacity: 1, hostConf: 0, zoom: 1, pedWarning: false, fcwWarning: false, animalWarning: false };
 let frameW = 0, frameH = 0;
 let recording = false, recStarting = false, recordStart = 0, saveAfterStop = false;
-let controlsHidden = false, langSwitchAt = 0;
+let controlsHidden = false;
 let fpsEma = 0, detFpsEma = 0, lastDetAt = 0, frameCount = 0;
 let camReady = false;
 
@@ -63,7 +68,9 @@ function applyTexts() {
   btn.rec.textContent = t('btn_rec'); btn.rec.ariaLabel = t('a11y_record_start');
   btn.stop.textContent = t('btn_stop'); btn.stop.ariaLabel = t('a11y_record_stop');
   btn.save.textContent = t('btn_save'); btn.save.ariaLabel = t('a11y_save_video');
-  btn.lang.textContent = t('btn_lang'); btn.lang.ariaLabel = t('a11y_language');
+  btn.lang.textContent = getLang().toUpperCase(); btn.lang.ariaLabel = t('a11y_language');
+  $('langTitle').textContent = t('lang_title');
+  $('langClose').textContent = t('about_close');
   btn.zout.ariaLabel = t('a11y_zoom_out'); btn.zin.ariaLabel = t('a11y_zoom_in');
   btn.quality.ariaLabel = t('a11y_quality');
   btn.gps.ariaLabel = t(gpsOn ? 'a11y_gps_on' : 'a11y_gps_off');
@@ -79,6 +86,10 @@ function applyTexts() {
   $('ccTitle').textContent = t('cc_title');
   $('ccNote').textContent = t('cc_note');
   $('ccClose').textContent = t('about_close');
+  btn.plates.textContent = t('btn_plates'); btn.plates.ariaLabel = t('a11y_plates');
+  $('plTitle').textContent = t('plates_title');
+  $('plCsv').textContent = t('plates_csv');
+  $('plClose').textContent = t('about_close');
   btn.cc.ariaLabel = t('a11y_country', country || '--');
 }
 
@@ -402,7 +413,7 @@ async function runDetection(t0, cam = null) {
   const focal = FOCAL_RATIO * Math.max(W, H);
   tracker.egoSpeed = ego;
   tracker.focalPx = focal * Math.max(1, zoomShown());
-  tracker.frameCx = W / 2;
+  tracker.frameCx = W / 2; tracker.frameH = H;
   const tracks = tracker.update(dets, t0, cam);
   const others = objTracker.update(objs, t0, cam);
   let pedWarn = false, animalWarn = false;
@@ -444,8 +455,10 @@ async function runDetection(t0, cam = null) {
     if (tr.danger) fcw = true;
   }
   for (const tr of tracks) {
-    const dm = distanceMeters(R.w(tr.state), R.h(tr.state), focal, zoomShown(), tr.classId);
+    const cutV = tr.state.t <= 0.015 * H || tr.state.b >= H * 0.985; // same margin as the tracker's cut()
+    const dm = distanceMeters(R.w(tr.state), R.h(tr.state), focal, zoomShown(), tr.classId, cutV);
     tr.distanceM = tr.distanceM <= 0.5 ? dm : tr.distanceM * 0.8 + dm * 0.2;
+    if (!cutV) tr.distK = dm * R.h(tr.state); // distance x height: lag-free distance for MOVING / STOPPED
   }
   // Following distance: nearest vehicle in our lane (sideways offset in metres), time gap < 2 s for 2 s.
   const fz = focal * Math.max(1, zoomShown()), lanePx = laneCenter() * W;
@@ -477,11 +490,17 @@ async function runDetection(t0, cam = null) {
 }
 
 /** Distance: focalPx * realWidth / boxWidth (side view ~4.4 m, front/back ~1.8 m). */
-function distanceMeters(bw, bh, focalPx, zoom, classId = 2) {
-  if (bw <= 4 || focalPx <= 0) return 0;
-  // Bus / truck from behind ~2.5 m wide (the GPS rule needs the distance).
-  const realWidth = bw / Math.max(1, bh) > 2.2 ? 4.4 : classId === 5 || classId === 7 ? 2.5 : 1.8;
-  return clamp((focalPx * Math.max(1, zoom) * realWidth) / bw, 0, 250);
+/**
+ * Distance from the box height (port of MainActivity.distanceMeters): a car is ~1.5 m tall from any side, while its
+ * width is 1.8 m from behind and 4.5 m from the side. A box cut at the top / bottom edge (cutV) falls back to the width.
+ */
+function distanceMeters(bw, bh, focalPx, zoom, classId = 2, cutV = false) {
+  if (bw <= 4 || bh <= 4 || focalPx <= 0) return 0;
+  const big = classId === 5 || classId === 7; // bus / truck
+  const f = focalPx * Math.max(1, zoom);
+  if (!cutV) return clamp((f * (big ? 3.0 : 1.5)) / bh, 0, 250);
+  const realWidth = bw / bh > 2.2 ? 4.4 : big ? 2.5 : 1.8;
+  return clamp((f * realWidth) / bw, 0, 250);
 }
 
 function clampRect(b, w, h) {
@@ -494,7 +513,7 @@ function clampRect(b, w, h) {
 }
 
 // ---------- Our own vehicle's motion: frame-to-frame change of the background outside objects ----------
-let egoPrev = null, egoEma = 0, egoMoving = false, imgEgo = false;
+let egoPrev = null, egoEma = 0, egoSeeded = false, egoMoving = false, imgEgo = false;
 /** Cell-average luminance from the detector's letterbox pixels (no extra canvas readback: slow on iOS). */
 function egoCellsOf(lb) {
   const px = new Uint8ClampedArray(lb.buf);
@@ -530,7 +549,8 @@ function updateEgoMotion(cur, dets, objs) {
     sum += Math.abs(cur[i] - prev[i]); n++;
   }
   if (n < 60) return;
-  egoEma = egoEma * 0.85 + (sum / n) * 0.15;
+  egoEma = egoSeeded ? egoEma * 0.85 + (sum / n) * 0.15 : sum / n; // first value seeds it: no 3 s warm-up
+  egoSeeded = true;
   imgEgo = imgEgo ? egoEma > EGO_OFF : egoEma > EGO_ON; // background estimate, kept apart from the GPS override
   egoMoving = imgEgo;
   tracker.egoMoving = egoMoving;
@@ -659,7 +679,10 @@ async function readPlate(car, tr, deadline) {
     console.log(`PLATE score=${p.score.toFixed(2)} ${pr.w}x${pr.h} read=${read}`);
     if (read) {
       tr.plateVotes.set(read, (tr.plateVotes.get(read) ?? 0) + 1);
+      const before = tr.plate;
       tr.plate = bestPlate(tr.plateVotes);
+      // Confirmed (or corrected) plate: kept on this device with its time and photo (see platelog.js).
+      if (tr.plate && tr.plate !== before) logPlate(tr.plate, tr.thumb, recording ? elapsed() : null);
       return;
     }
   }
@@ -757,7 +780,7 @@ const elapsed = () => (recording && recordStart ? now() - recordStart : 0);
 
 // ---------- Recording: video frame + HUD on one canvas, with MediaRecorder ----------
 const recCanvas = newCanvas(), rctx = recCanvas.getContext('2d');
-let recorder = null, recChunks = [], micStream = null, recStream = null, lastBlob = null;
+let recorder = null, recChunks = [], micStream = null, recStream = null, lastBlob = null, recFps = 60;
 
 function drawRecordFrame() {
   const W = recCanvas.width, H = recCanvas.height;
@@ -793,7 +816,9 @@ async function startRecording() {
     if (!vw || !vh) throw new Error('video');
     [recCanvas.width, recCanvas.height] = recordSize(vw, vh, stage.clientWidth > stage.clientHeight);
     drawRecordFrame();
-    const fps = clamp(Math.round(track?.getSettings().frameRate || 30), 24, 60);
+    // The fps picked in the quality menu (30 or 60); the canvas is redrawn every display frame and the
+    // stream takes at most this many frames per second.
+    const fps = recFps = (prefs.fps || 60) >= 60 ? 60 : 30;
     recStream = recCanvas.captureStream(fps);
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -838,7 +863,7 @@ function stopRecording() {
 }
 
 function onRecordFinalized(blob) {
-  console.log(`record done ${blob.size}B ${blob.type} ${recCanvas.width}x${recCanvas.height}`);
+  console.log(`record done ${blob.size}B ${blob.type} ${recCanvas.width}x${recCanvas.height} fps=${recFps}`);
   if (blob.size > 1024) {
     lastBlob = blob;
     // Keep the recording even if the page closes (Android: unsaved file in the cache).
@@ -998,6 +1023,41 @@ $('ccSel').onchange = (e) => {
   toast(t('toast_country', n));
 };
 $('ccClose').onclick = () => $('ccPanel').classList.remove('open');
+
+/** Saved plates: newest first, with time and photo; where they are kept is said on top. */
+function openPlates() {
+  const rows = recentPlates();
+  const p2 = (n) => String(n).padStart(2, '0');
+  $('plWhere').textContent = t('plates_where', rows.length);
+  const list = $('plList');
+  list.textContent = '';
+  if (!rows.length) list.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: t('plates_empty') }));
+  for (const r of rows) {
+    const d = new Date(r.t);
+    const row = Object.assign(document.createElement('div'), { className: 'row' });
+    row.append(r.img ? Object.assign(document.createElement('img'), { src: r.img, alt: '' }) : Object.assign(document.createElement('div'), { className: 'noimg' }));
+    const tx = document.createElement('div');
+    const when = `${p2(d.getDate())}.${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    const rec = r.v == null ? '' : ` · ${t('plates_rec', `${p2(Math.floor(r.v / 60000))}:${p2(Math.floor(r.v / 1000) % 60)}`)}`;
+    tx.append(Object.assign(document.createElement('div'), { className: 'p', textContent: r.p }),
+      Object.assign(document.createElement('div'), { className: 'tm', textContent: when + rec }));
+    row.append(tx);
+    list.append(row);
+  }
+  $('plCsv').disabled = !rows.length;
+  $('plPanel').classList.add('open');
+}
+btn.plates.onclick = () => { if (!controlsHidden) openPlates(); };
+$('plClose').onclick = () => $('plPanel').classList.remove('open');
+$('plPanel').onclick = (e) => { if (e.target === $('plPanel')) $('plPanel').classList.remove('open'); };
+$('plCsv').onclick = async () => {
+  const file = new File([platesCsv()], 'plakalar.csv', { type: 'text/csv' });
+  // iPhone: the share sheet (Save to Files); elsewhere a download.
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
 $('ccPanel').onclick = (e) => { if (e.target === $('ccPanel')) $('ccPanel').classList.remove('open'); };
 
 /**
@@ -1090,13 +1150,26 @@ btn.cc.onclick = () => showCountryPicker();
 btn.zout.onclick = () => applyZoom(zoomShown() - 0.5);
 btn.zin.onclick = () => applyZoom(zoomShown() + 0.5);
 btn.lang.onclick = () => {
-  // The language cannot change while recording; fast repeated taps are ignored.
+  // The language cannot change while recording.
   if (recording) { toast(t('toast_lang_rec')); return; }
-  if (now() - langSwitchAt < 800) return;
-  langSwitchAt = now();
-  toggleLang();
-  applyTexts();
+  // A small list of the languages by their own names.
+  const list = $('langList');
+  list.textContent = '';
+  for (const [code, name] of Object.entries(LANGS)) {
+    const b = Object.assign(document.createElement('button'), { textContent: name, lang: code });
+    if (code === getLang()) b.className = 'on';
+    b.onclick = () => {
+      $('langPanel').classList.remove('open');
+      if (code === getLang() || recording) return;
+      setLang(code);
+      applyTexts();
+    };
+    list.append(b);
+  }
+  $('langPanel').classList.add('open');
 };
+$('langClose').onclick = () => $('langPanel').classList.remove('open');
+$('langPanel').onclick = (e) => { if (e.target === $('langPanel')) $('langPanel').classList.remove('open'); };
 btn.toggle.onclick = () => {
   controlsHidden = !controlsHidden;
   $('row').classList.toggle('hidden', controlsHidden);
@@ -1104,6 +1177,7 @@ btn.toggle.onclick = () => {
   btn.quality.style.visibility = controlsHidden ? 'hidden' : '';
   btn.gps.style.visibility = btn.quality.style.visibility;
   btn.cc.style.visibility = btn.quality.style.visibility;
+  btn.plates.style.visibility = btn.quality.style.visibility;
   $('menu').classList.remove('open');
   applyTexts();
 };

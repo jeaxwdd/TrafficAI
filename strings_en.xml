@@ -93,4 +93,9 @@
     <string name="loc_gate_allow">Allow</string>
     <string name="loc_gate_settings">Open settings</string>
     <string name="loc_gate_exit">Exit</string>
+    <string name="a11y_country">Country: %1$s, tap to change the plate rules</string>
+    <string name="country_title">Plate country</string>
+    <string name="country_note">The country is picked automatically from your location. To read another country\'s plates, pick it here. When the app opens again it follows the location again. The list has the countries whose plates the app can read: Turkey and 42 European countries.</string>
+    <string name="country_auto">Automatic (location): %1$s</string>
+    <string name="toast_country">Plate country: %1$s</string>
 </resources>

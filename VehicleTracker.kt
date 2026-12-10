@@ -80,6 +80,8 @@ class VehicleTracker(
 ) {
     /** Whether our own vehicle is moving (from background flow, set from outside). */
     @Volatile var egoMoving = false
+    /** Our speed estimated from the image while moving without GPS (m/s, see MotionRules.imageEgoSpeed). */
+    var imgEgoSpeed = 3f
     /** Our own speed from GPS (m/s), NaN when unknown; with it MOVING / STOPPED uses [MotionRules]. */
     @Volatile var egoSpeed = Float.NaN
     /** Focal length (frame px, zoom included) and frame center x, for [MotionRules]. */
@@ -139,6 +141,9 @@ class VehicleTracker(
         val fx = cam?.get(0) ?: camX
         val fy = cam?.get(1) ?: camY
         val dets = dedupe(detections)
+        var closing = 0f
+        for (t in tracks) if (t.hits >= 4 && t.distanceM in 2f..40f) closing = maxOf(closing, t.growth * t.distanceM)
+        imgEgoSpeed = if (egoMoving && egoSpeed.isNaN()) MotionRules.imageEgoSpeed(imgEgoSpeed, closing) else 3f
         for (t in tracks) t.missed++
 
         val pairs = ArrayList<Triple<Int, Int, Float>>()
@@ -258,11 +263,10 @@ class VehicleTracker(
             if (t.sizeHist.size < 3 || t.distanceM <= 0.5f) t.moving
             else MotionRules.movingByGps(t.moving, ego, t.growth, t.distanceM, t.vx, t.state.centerX() - frameCx, focalPx)
         } else if (egoMoving) {
-            // While we move, image velocity is relative: a vehicle moving with us stays in place,
-            // a parked vehicle approaches us fast (box grows) and slides to the edge.
-            // ponytail: growth threshold only; an oncoming vehicle in the other lane may read as "stopped".
-            // Thresholds for the regression growth (low noise): walking toward a car 8 m away is ~0.17/s.
-            if (t.moving) t.growth < 0.08f else t.growth < 0.03f
+            // No GPS while we move: the same rule with our speed estimated from the image (imageEgoSpeed):
+            // a vehicle moving with us does not close in, a parked one closes in at our speed, an oncoming one faster.
+            if (t.sizeHist.size < 3 || t.distanceM <= 0.5f || focalPx <= 0f) t.moving
+            else MotionRules.movingByGps(t.moving, imgEgoSpeed, t.growth, t.distanceM, t.vx, t.state.centerX() - frameCx, focalPx)
         } else {
             val approach = kotlin.math.abs(t.growth)
             if (t.moving) speed > ref * 0.07f || approach > 0.08f

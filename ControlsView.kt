@@ -33,6 +33,7 @@ class ControlsView @JvmOverloads constructor(
     var onLang: (() -> Unit)? = null
     var onQuality: ((View) -> Unit)? = null
     var onGps: (() -> Unit)? = null
+    var onCountry: (() -> Unit)? = null
     var onHiddenChanged: ((Boolean) -> Unit)? = null
 
     private val d = resources.displayMetrics.density
@@ -47,6 +48,7 @@ class ControlsView @JvmOverloads constructor(
     private val btnLang = button(context.getString(R.string.btn_lang), 0xFF7FE7FF.toInt())
     private val btnQuality = button("1080p\n30", 0xE6FFFFFF.toInt()).apply { fit(8f, 2) }
     private val btnGps = button(context.getString(R.string.btn_gps), 0xE6FFFFFF.toInt())
+    private val btnCountry = button("--", 0xE6FFFFFF.toInt())
     private val zoomLabel = TextView(context)
     private val toggle = TextView(context)
 
@@ -71,6 +73,7 @@ class ControlsView @JvmOverloads constructor(
         btnQuality.setOnClickListener { if (!hidden) onQuality?.invoke(it) }
         btnQuality.contentDescription = context.getString(R.string.a11y_quality)
         btnGps.setOnClickListener { if (!hidden) onGps?.invoke() }
+        btnCountry.setOnClickListener { if (!hidden) onCountry?.invoke() }
         btnRec.contentDescription = context.getString(R.string.a11y_record_start)
         btnStop.contentDescription = context.getString(R.string.a11y_record_stop)
         btnSave.contentDescription = context.getString(R.string.a11y_save_video)
@@ -145,6 +148,14 @@ class ControlsView @JvmOverloads constructor(
         gLp.marginEnd = dp(66)
         addView(btnGps, gLp)
         setGps(false)
+
+        // Country (plate rules): left of the GPS button; picked from the location, can be changed by hand.
+        btnCountry.background = rounded(0xB30A0A0A.toInt(), dp(12).toFloat(), 0x55FFFFFF)
+        val cLp = LayoutParams(dp(50), dp(38))
+        cLp.gravity = Gravity.TOP or Gravity.END
+        cLp.topMargin = dp(74)
+        cLp.marginEnd = dp(122)
+        addView(btnCountry, cLp)
 
         setRecording(false)
         setSaveReady(false)
@@ -250,6 +261,13 @@ class ControlsView @JvmOverloads constructor(
         btnGps.contentDescription = context.getString(if (on) R.string.a11y_gps_on else R.string.a11y_gps_off)
     }
 
+    /** Country button: the code in use; cyan when picked by hand (not from the location). */
+    fun setCountry(code: String?, manual: Boolean) {
+        btnCountry.text = code ?: "--"
+        btnCountry.setTextColor(if (manual) 0xFF7FE7FF.toInt() else 0xE6FFFFFF.toInt())
+        btnCountry.contentDescription = context.getString(R.string.a11y_country, code ?: "--")
+    }
+
     fun setZoom(text: String) {
         zoomLabel.text = text
         zoomLabel.contentDescription = context.getString(R.string.a11y_zoom_level, text)
@@ -259,6 +277,7 @@ class ControlsView @JvmOverloads constructor(
         hidden = !hidden
         btnQuality.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         btnGps.visibility = btnQuality.visibility
+        btnCountry.visibility = btnQuality.visibility
         onHiddenChanged?.invoke(hidden)
         if (hidden) {
             toggle.contentDescription = context.getString(R.string.a11y_show_controls)

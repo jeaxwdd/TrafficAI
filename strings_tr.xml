@@ -93,4 +93,9 @@
     <string name="loc_gate_allow">Izin ver</string>
     <string name="loc_gate_settings">Ayarlari ac</string>
     <string name="loc_gate_exit">Cik</string>
+    <string name="a11y_country">Ülke: %1$s, plaka kuralını değiştirmek için dokun</string>
+    <string name="country_title">Plaka ülkesi</string>
+    <string name="country_note">Ülke konumuna göre otomatik seçilir. Başka bir ülkenin plakasını okumak için buradan seç. Uygulama yeniden açılınca yine konuma göre seçilir. Listede plakası okunabilen ülkeler var: Türkiye ve 42 Avrupa ülkesi.</string>
+    <string name="country_auto">Otomatik (konuma göre): %1$s</string>
+    <string name="toast_country">Plaka ülkesi: %1$s</string>
 </resources>

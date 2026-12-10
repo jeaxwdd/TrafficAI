@@ -498,18 +498,57 @@ class MainActivity : AppCompatActivity() {
     /** Per-country settings: plate rules, speed unit, default language. */
     private fun applyCountry(found: String?, fromLocation: Boolean) {
         if (isFinishing || isDestroyed) return
-        val code = intent?.getStringExtra("testcountry") ?: found // test: --es testcountry DE
+        if (found != null) autoCountry = found
+        // Picked by hand (country button) wins until the app is closed; test: --es testcountry DE.
+        val code = intent?.getStringExtra("testcountry") ?: manualCountry ?: found
         country = code
         PlateRules.country = code
+        controls.setCountry(code, manualCountry != null)
         // The language follows the country only from a real location (not the SIM), only while the user
         // has not picked one, at most once per process (no recreate loop) and never while recording.
         if (fromLocation && !LocaleHelper.picked(this) && !langFromCountryDone && !recording) {
             langFromCountryDone = true
-            val want = Country.lang(code)
+            val want = Country.lang(found)
             LocaleHelper.setAuto(this, want)
             if (want != resources.configuration.locales[0].language) runCatching { recreate() }
         }
     }
+
+    /** Country button: the location's country (automatic) or any country by hand, for this run of the app. */
+    private fun showCountryPicker() {
+        val loc = resources.configuration.locales[0]
+        fun name(c: String) = java.util.Locale.Builder().setRegion(c).build().getDisplayCountry(loc).ifEmpty { c }
+        fun label(c: String) = "${name(c)} · $c"
+        // Only countries whose plates the app knows (Turkey + the European formats).
+        val codes = (PlateRules.FORMATS.keys + "TR").sortedWith(compareBy(java.text.Collator.getInstance(loc)) { name(it) })
+        val items = listOf(getString(R.string.country_auto, autoCountry?.let { label(it) } ?: "--")) + codes.map { label(it) }
+        val checked = manualCountry?.let { codes.indexOf(it) + 1 } ?: 0
+        val note = android.widget.TextView(this).apply {
+            text = getString(R.string.country_note)
+            setPadding(dp(22), dp(18), dp(22), dp(8))
+            textSize = 13f
+        }
+        android.app.AlertDialog.Builder(this)
+            .setCustomTitle(android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(android.widget.TextView(this@MainActivity).apply {
+                    text = getString(R.string.country_title); textSize = 18f
+                    setPadding(dp(22), dp(18), dp(22), 0)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                })
+                addView(note)
+            })
+            .setSingleChoiceItems(items.toTypedArray(), checked) { d, i ->
+                manualCountry = if (i == 0) null else codes[i - 1]
+                applyCountry(autoCountry, fromLocation = false)
+                toast(getString(R.string.toast_country, country?.let { name(it) } ?: "--"))
+                d.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
@@ -733,6 +772,7 @@ class MainActivity : AppCompatActivity() {
         controls.onSave = { saveToGallery() }
         controls.onQuality = { v -> showQualityMenu(v) }
         controls.onGps = { toggleGps() }
+        controls.onCountry = { showCountryPicker() }
         controls.onZoomOut = { applyZoom(zoomRatio - 0.5f) }
         controls.onZoomIn = { applyZoom(zoomRatio + 0.5f) }
         controls.onLang = lang@{
@@ -1818,6 +1858,10 @@ class MainActivity : AppCompatActivity() {
         /** Long side of the detection input (dynamic model, multiple of 32). */
         private const val DET_LONG = 448
         private const val EGO_ON = 3.0f
+        /** Country picked by hand with the country button (until the app process ends). */
+        @Volatile var manualCountry: String? = null
+        /** Last country from the location / SIM. */
+        @Volatile var autoCountry: String? = null
         /** The language followed the country once in this process (no recreate loop). */
         private var langFromCountryDone = false
         private const val EGO_OFF = 2.2f

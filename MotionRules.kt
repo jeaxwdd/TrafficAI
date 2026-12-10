@@ -69,4 +69,11 @@ object MotionRules {
         val on = max(2.5f, 0.35f * egoMs)
         return if (wasMoving) own > on * 0.7f else own > on
     }
+
+    /**
+     * No GPS while we move: a parked car closes in at our own speed (growth x distance), so the fastest
+     * closing track is our speed. Smoothed; at least 3 m/s (we are moving), at most 20 m/s.
+     * ponytail: max closing, an oncoming car inflates it briefly; a quantile if that shows up.
+     */
+    fun imageEgoSpeed(prev: Float, maxClosingMs: Float): Float = prev * 0.8f + maxClosingMs.coerceIn(3f, 20f) * 0.2f
 }

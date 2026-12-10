@@ -1,0 +1,24 @@
+TrafficAI
+Copyright (C) 2026 TrafficAI contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 (AGPL-3.0). See the LICENSE file for the full text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. It is not a safety system.
+
+Source code: https://github.com/jeaxwdd/TrafficAI
+
+Bundled third-party components and their licenses:
+
+- YOLOv8n detection weights (Ultralytics) - AGPL-3.0 (Android, iPhone)
+- License-plate detector weights (YOLOv8 based) - AGPL-3.0 (Android, iPhone)
+- ONNX Runtime / ONNX Runtime Web (Microsoft) - MIT License (Android, iPhone)
+- Plate OCR model cct_s_v2_global (fast-plate-ocr, ankandrew) - MIT License (Android, iPhone)
+- AndroidX / CameraX / AppCompat / Lifecycle (Google) - Apache License 2.0 (Android)
+- Kotlin standard library and kotlinx-coroutines (JetBrains) - Apache License 2.0 (Android)
+- Chakra Petch font (Cadson Demak) - SIL Open Font License 1.1 (Android, iPhone)
+
+Full license texts of these components: THIRD_PARTY_LICENSES.txt

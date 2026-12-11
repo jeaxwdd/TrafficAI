@@ -997,7 +997,10 @@ function showQualityMenu() {
       menu.classList.remove('open');
       prefs.quality = q.k; prefs.fps = f;
       localStorage.setItem('camera', JSON.stringify(prefs));
-      startCamera().catch((e) => toast(`${t('toast_camera_failed')}: ${e.message}`));
+      startCamera().then(() => {
+        // The pick is kept, but say so when the camera cannot do it (iPhone Safari: 1080p and 4K at 30 only).
+        if (f >= 60 && track && (track.getSettings().frameRate || 0) < 50) toast(t('toast_fps_fallback', q.label));
+      }).catch((e) => toast(`${t('toast_camera_failed')}: ${e.message}`));
     };
     menu.append(b);
   }
@@ -1192,8 +1195,10 @@ function setGps(on, quiet = false) {
   if (!quiet) toast(t(on ? 'toast_gps_on' : 'toast_gps_off'));
 }
 btn.gps.classList.toggle('on', gpsOn);
-// Battery: no GPS while the page is hidden.
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopGps(); else startGps(); });
+// Battery: no GPS while the page is hidden. Not before the location gate: coming back from Settings
+// with the permission still pending, a refused watch turned GPS off for good.
+let locReady = false;
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopGps(); else if (locReady) startGps(); });
 
 // ---------- Events ----------
 btn.rec.onclick = () => { keepAwake(); startRecording(); };
@@ -1395,6 +1400,7 @@ async function boot() {
 
   await ensureIsolation();
   await requireLocation();
+  locReady = true;
   startGps();
   setStatus(t('status_loading'));
   let models;

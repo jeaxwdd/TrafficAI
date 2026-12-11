@@ -1,7 +1,7 @@
 // Offline support + cross-origin isolation (COOP/COEP): GitHub Pages cannot add
 // headers, so they are added here; multithreaded WASM needs them.
 // Bump the SHELL version when code changes; models/libraries stay in a separate cache.
-const SHELL = 'shell-v29';
+const SHELL = 'shell-v30';
 // Safari/iOS: no isolation (multithreaded WASM can crash the tab on iOS), same rule as app.js.
 const UA = self.navigator.userAgent;
 const SAFARI = /iP(hone|ad|od)/.test(UA) || (/Safari\//.test(UA) && !/Chrome|Chromium|Android|Edg\//.test(UA));
